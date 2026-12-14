@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimal Grok Bot style black mascot sphere with tilted white capsule eyes -->
+    <path
+        android:fillColor="#111111"
+        android:pathData="M54,24a30,30 0 1,0 0,60a30,30 0 1,0 0,-60z" />
+    <group
+        android:pivotX="51"
+        android:pivotY="52"
+        android:rotation="-14">
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M48,46a3,3 0 0,1 6,0v10a3,3 0 0,1 -6,0z" />
+    </group>
+    <group
+        android:pivotX="63"
+        android:pivotY="50"
+        android:rotation="-14">
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M60,44a3,3 0 0,1 6,0v10a3,3 0 0,1 -6,0z" />
+    </group>
+</vector>
