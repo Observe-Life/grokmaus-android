@@ -248,7 +248,58 @@ data class WireMessage(
     // Local optimistic UI state
     val localPending: Boolean = false,
     val localFailed: Boolean = false
-)
+) {
+    /**
+     * Returns true when this row is an internal turn digest receipt (`kind == "digest"` or fallback
+     * `[digest]` wrapper) that summarizes tool activity and duplicates the terminal reply text.
+     */
+    fun isDigestMessage(): Boolean {
+        if (kind.equals("digest", ignoreCase = true)) return true
+        return role == "bot" &&
+            card == null &&
+            text.orEmpty().trimStart().startsWith("[digest]", ignoreCase = true)
+    }
+
+    /** Matches upstream `isReceipt`: non-conversational receipts (digest/compaction/call/subagent). */
+    fun isReceiptMessage(): Boolean {
+        return isDigestMessage() ||
+            kind.equals("compaction", ignoreCase = true) ||
+            kind.equals("call", ignoreCase = true) ||
+            kind.equals("subagent", ignoreCase = true)
+    }
+
+    /** True for legacy standalone reaction update rows without bubble content. */
+    fun isReactionOnlyRow(): Boolean {
+        return !reaction.isNullOrBlank() &&
+            card == null &&
+            text.isNullOrBlank() &&
+            attachments.isNullOrEmpty()
+    }
+
+    /** Mirrors upstream chat transcript visibility: hides receipts and, when enabled, tool/digest logs. */
+    fun isHiddenFromChat(hideToolLogs: Boolean): Boolean {
+        if (kind.equals("screen", ignoreCase = true) ||
+            kind.equals("compaction", ignoreCase = true) ||
+            kind.equals("call", ignoreCase = true) ||
+            kind.equals("subagent", ignoreCase = true)
+        ) {
+            return true
+        }
+        if (isReactionOnlyRow()) return true
+        if (isDigestMessage() && hideToolLogs) return true
+        if (hideToolLogs && kind.equals("activity", ignoreCase = true)) return true
+        return false
+    }
+
+    /** Mirrors upstream `lastNonReceipt` for list previews: never previews receipts or screen frames. */
+    fun isHiddenFromPreview(hideToolLogs: Boolean): Boolean {
+        if (isReceiptMessage()) return true
+        if (kind.equals("screen", ignoreCase = true)) return true
+        if (isReactionOnlyRow()) return true
+        if (hideToolLogs && kind.equals("activity", ignoreCase = true)) return true
+        return false
+    }
+}
 
 @Serializable
 data class MessageReaction(

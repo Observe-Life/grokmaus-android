@@ -122,12 +122,12 @@ fun HomeScreen(
         else visibleBots.filter { it.pinned == true }.take(6)
     }
 
-    val listBots = remember(visibleBots, pinnedBots) {
+    val listBots = remember(visibleBots, pinnedBots, uiState.messagesByThread, uiState.hideToolLogs) {
         val pinnedIds = pinnedBots.map { it.id }.toSet()
         visibleBots.filterNot { it.id in pinnedIds }
             .sortedByDescending { bot ->
                 val threadMsgs = uiState.messagesByThread[bot.effectiveThreadId()].orEmpty()
-                threadMsgs.lastOrNull()?.at ?: bot.latestTimestamp()
+                resolvePreviewMessage(threadMsgs, uiState.hideToolLogs)?.at ?: bot.latestTimestamp()
             }
     }
 
@@ -570,10 +570,7 @@ private fun EmptyWelcomeState(onOpenPairing: () -> Unit) {
 }
 
 private fun resolvePreviewMessage(messages: List<WireMessage>, hideToolLogs: Boolean): WireMessage? {
-    return messages.lastOrNull { msg ->
-        if (hideToolLogs && msg.kind == "activity") false
-        else msg.kind != "screen" && msg.kind != "compaction"
-    }
+    return messages.lastOrNull { !it.isHiddenFromPreview(hideToolLogs) }
 }
 
 private fun buildPreviewText(bot: WireBot, msg: WireMessage?): String {

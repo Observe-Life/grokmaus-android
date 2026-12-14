@@ -11,6 +11,7 @@ import com.grokmaus.android.data.ServerConnection
 import com.grokmaus.android.data.ServerEventFrame
 import com.grokmaus.android.data.VoiceOption
 import com.grokmaus.android.data.WireBot
+import com.grokmaus.android.data.WireMessage
 import com.grokmaus.android.ui.components.AnchorHorizontalAlign
 import com.grokmaus.android.ui.components.MascotAnimState
 import com.grokmaus.android.ui.components.MascotShape
@@ -19,6 +20,7 @@ import com.grokmaus.android.ui.components.OFFICIAL_MASCOT_BODIES
 import com.grokmaus.android.ui.components.buildOfficialFaceGeometry
 import com.grokmaus.android.ui.components.computeAnchoredDropPlacement
 import com.grokmaus.android.ui.components.computeFingerPopupPlacement
+import com.grokmaus.android.ui.components.extractDigestToolSummary
 import com.grokmaus.android.ui.components.parseMarkdownBlocks
 import com.grokmaus.android.ui.components.resolveMascotAnimState
 import com.grokmaus.android.ui.components.resolveMascotShape
@@ -414,5 +416,88 @@ class ProtocolAndModelsTest {
         assertEquals(MascotAnimState.ALERTING, resolveMascotAnimState(isRunning = false, isAlerting = true, isNotifying = true))
         assertEquals(MascotAnimState.NOTIFYING, resolveMascotAnimState(isRunning = false, isAlerting = false, isNotifying = true))
         assertEquals(MascotAnimState.IDLE, resolveMascotAnimState(isRunning = false, isAlerting = false, isNotifying = false))
+    }
+
+    @Test
+    fun receiptFiltering_systemHarnessGuard_andRepositoryDeduplication() {
+        val digestRow = WireMessage(
+            id = "m_digest",
+            role = "bot",
+            kind = "digest",
+            text = "[digest] · tools: shell ×2 (from tool previews) · reply: 在的，有什么事要处理直接说就行。",
+            at = 200L
+        )
+        val fallbackDigestRow = WireMessage(
+            id = "m_digest_text",
+            role = "bot",
+            kind = "text",
+            text = "[digest] · reply: 好的，我先看一下。",
+            at = 201L
+        )
+        val realReplyRow = WireMessage(
+            id = "m_reply",
+            role = "bot",
+            kind = "text",
+            text = "在的，有什么事要处理直接说就行。",
+            at = 202L,
+            turnTerminal = true
+        )
+        val subagentRow = WireMessage(id = "m_sub", role = "bot", kind = "subagent", text = "subagent done", at = 203L)
+        val reactionOnly = WireMessage(id = "m_react", role = "bot", kind = "text", reaction = "👍", text = null, at = 204L)
+
+        assertTrue(digestRow.isDigestMessage())
+        assertTrue(digestRow.isReceiptMessage())
+        assertTrue(fallbackDigestRow.isDigestMessage())
+        assertFalse(realReplyRow.isDigestMessage())
+        assertFalse(realReplyRow.isReceiptMessage())
+
+        // Hidden from chat when hideToolLogs=true; digest shows compact summary only when hideToolLogs=false
+        assertTrue(digestRow.isHiddenFromChat(hideToolLogs = true))
+        assertFalse(digestRow.isHiddenFromChat(hideToolLogs = false))
+        assertTrue(subagentRow.isHiddenFromChat(hideToolLogs = false))
+        assertTrue(reactionOnly.isHiddenFromChat(hideToolLogs = false))
+        assertFalse(realReplyRow.isHiddenFromChat(hideToolLogs = true))
+
+        // Never shown as home list preview
+        assertTrue(digestRow.isHiddenFromPreview(hideToolLogs = false))
+        assertTrue(fallbackDigestRow.isHiddenFromPreview(hideToolLogs = false))
+        assertTrue(subagentRow.isHiddenFromPreview(hideToolLogs = false))
+        assertFalse(realReplyRow.isHiddenFromPreview(hideToolLogs = true))
+
+        assertEquals("tools: shell ×2", extractDigestToolSummary(digestRow.text.orEmpty()))
+        assertEquals("", extractDigestToolSummary(fallbackDigestRow.text.orEmpty()))
+
+        // System harness leakage stripped cleanly
+        val leaked = "The following is a <SYSTEM_MESSAGE>\ninternal task finished\n</SYSTEM_MESSAGE>\n实际回复内容"
+        assertEquals("实际回复内容", sanitizeMessageText(leaked).trim())
+
+        // Repository deduplication by id, sendId, and optimistic local fallback
+        val localUser = WireMessage(
+            id = "local_s1",
+            role = "user",
+            kind = "text",
+            text = "你好",
+            at = 1000L,
+            sendId = "s1",
+            clientId = "s1",
+            localPending = true
+        )
+        val serverUserNoSendId = WireMessage(
+            id = "srv_u1",
+            role = "user",
+            kind = "text",
+            text = "你好",
+            at = 1200L
+        )
+        val afterUserUpsert = MausRepository.mergeUpsertMessage(listOf(localUser), serverUserNoSendId)
+        assertEquals(1, afterUserUpsert.size)
+        assertEquals("srv_u1", afterUserUpsert[0].id)
+        assertFalse(afterUserUpsert[0].localPending)
+
+        val firstReply = realReplyRow.copy(text = "在的")
+        val patchedReply = realReplyRow
+        val afterReplyPatch = MausRepository.mergeUpsertMessage(afterUserUpsert + firstReply, patchedReply)
+        assertEquals(2, afterReplyPatch.size)
+        assertEquals("在的，有什么事要处理直接说就行。", afterReplyPatch[1].text)
     }
 }

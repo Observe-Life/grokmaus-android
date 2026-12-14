@@ -230,7 +230,8 @@ class MausRepository(
             val bots = payload.bots.orEmpty().filter { it.hidden != true }
             val mergedMessages = _state.value.messagesByThread.toMutableMap()
             payload.messages?.forEach { (threadId, list) ->
-                mergedMessages[threadId] = list.sortedBy { it.at ?: 0L }
+                val existing = mergedMessages[threadId].orEmpty()
+                mergedMessages[threadId] = mergeServerMessageList(existing, list, keepOlderExisting = false)
             }
             val fetchedModels = api.fetchModels(conn).getOrDefault(_state.value.availableModels)
             val models = mergeKnownModels(fetchedModels, bots)
@@ -260,11 +261,7 @@ class MausRepository(
         val beforeId = if (loadOlder) existing.firstOrNull()?.id else null
         api.fetchMessages(conn, threadId, limit = 50, before = beforeId).onSuccess { resp ->
             val fetched = resp.messages.orEmpty()
-            val combined = if (loadOlder) {
-                (fetched + existing).distinctBy { it.id }.sortedBy { it.at ?: 0L }
-            } else {
-                fetched.sortedBy { it.at ?: 0L }
-            }
+            val combined = mergeServerMessageList(existing, fetched, keepOlderExisting = loadOlder)
             _state.update { current ->
                 val map = current.messagesByThread.toMutableMap()
                 map[threadId] = combined
@@ -871,16 +868,7 @@ class MausRepository(
         var pendingToNotify: PendingApprovalItem? = null
         _state.update { current ->
             val oldList = current.messagesByThread[threadId].orEmpty()
-            val matchIdx = oldList.indexOfFirst {
-                it.id == msg.id ||
-                    (!msg.sendId.isNullOrBlank() && it.sendId == msg.sendId) ||
-                    (!msg.clientId.isNullOrBlank() && it.clientId == msg.clientId)
-            }
-            val updatedList = if (matchIdx >= 0) {
-                oldList.toMutableList().apply { set(matchIdx, msg.copy(localPending = false, localFailed = false)) }
-            } else {
-                (oldList + msg).sortedBy { it.at ?: 0L }
-            }
+            val updatedList = mergeUpsertMessage(oldList, msg)
             val map = current.messagesByThread.toMutableMap().apply { put(threadId, updatedList) }
             val botsUpdated = current.bots.map { b ->
                 if (b.effectiveThreadId() == threadId) {
@@ -904,7 +892,7 @@ class MausRepository(
             )
         }
         pendingToNotify?.let { notifier.showApprovalNotification(it) }
-        if (msg.role == "bot" && msg.kind == "text" && msg.turnTerminal == true && !msg.text.isNullOrBlank()) {
+        if (msg.role == "bot" && msg.kind == "text" && !msg.isReceiptMessage() && msg.turnTerminal == true && !msg.text.isNullOrBlank()) {
             val st = _state.value
             val bot = st.bots.firstOrNull { it.effectiveThreadId() == threadId }
             if (st.autoSpeakReplies || bot?.speakReplies == true) {
@@ -1011,6 +999,82 @@ class MausRepository(
     }
 
     companion object {
+        fun mergeUpsertMessage(existing: List<WireMessage>, incoming: WireMessage): List<WireMessage> {
+            val incomingTrimmedText = incoming.text.orEmpty().trim()
+            val matchIdx = existing.indexOfFirst { old ->
+                (incoming.id.isNotBlank() && old.id == incoming.id) ||
+                    (!incoming.sendId.isNullOrBlank() && old.sendId == incoming.sendId) ||
+                    (!incoming.clientId.isNullOrBlank() && old.clientId == incoming.clientId) ||
+                    (
+                        incoming.role == "user" &&
+                            old.localPending &&
+                            old.role == "user" &&
+                            old.text.orEmpty().trim() == incomingTrimmedText &&
+                            kotlin.math.abs((incoming.at ?: 0L) - (old.at ?: 0L)) <= 15_000L
+                        )
+            }
+            val normalizedIncoming = incoming.copy(localPending = false, localFailed = false)
+            return if (matchIdx >= 0) {
+                existing.toMutableList().apply { set(matchIdx, normalizedIncoming) }
+            } else {
+                (existing + normalizedIncoming).sortedBy { it.at ?: 0L }
+            }
+        }
+
+        fun mergeServerMessageList(
+            existing: List<WireMessage>,
+            fetched: List<WireMessage>,
+            keepOlderExisting: Boolean,
+            nowMs: Long = System.currentTimeMillis()
+        ): List<WireMessage> {
+            val base = if (keepOlderExisting) {
+                var acc = existing
+                fetched.forEach { msg ->
+                    acc = mergeUpsertMessage(acc, msg)
+                }
+                return acc.sortedBy { it.at ?: 0L }
+            } else {
+                mutableListOf<WireMessage>()
+            }
+            // Deduplicate fetched messages keeping latest entry per non-blank id
+            val seenIds = HashMap<String, Int>()
+            fetched.forEach { raw ->
+                val msg = raw.copy(localPending = false, localFailed = false)
+                if (msg.id.isNotBlank()) {
+                    val prevIdx = seenIds[msg.id]
+                    if (prevIdx != null) {
+                        base[prevIdx] = msg
+                    } else {
+                        seenIds[msg.id] = base.size
+                        base.add(msg)
+                    }
+                } else {
+                    base.add(msg)
+                }
+            }
+            // Preserve recent optimistic localPending messages not yet reflected by server
+            val pendingLocals = existing.filter { old ->
+                old.localPending && (nowMs - (old.at ?: nowMs)) <= 60_000L
+            }
+            var result: List<WireMessage> = base.sortedBy { it.at ?: 0L }
+            pendingLocals.forEach { pending ->
+                val alreadyOnServer = result.any { srv ->
+                    (pending.id.isNotBlank() && srv.id == pending.id) ||
+                        (!pending.sendId.isNullOrBlank() && srv.sendId == pending.sendId) ||
+                        (!pending.clientId.isNullOrBlank() && srv.clientId == pending.clientId) ||
+                        (
+                            srv.role == "user" &&
+                                srv.text.orEmpty().trim() == pending.text.orEmpty().trim() &&
+                                kotlin.math.abs((srv.at ?: 0L) - (pending.at ?: 0L)) <= 15_000L
+                            )
+                }
+                if (!alreadyOnServer) {
+                    result = (result + pending).sortedBy { it.at ?: 0L }
+                }
+            }
+            return result
+        }
+
         fun toggleReactionList(
             existing: List<MessageReaction>?,
             emoji: String,

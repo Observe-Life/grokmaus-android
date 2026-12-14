@@ -330,6 +330,23 @@ private val ANSI_CSI_REGEX = Regex("\u001B\\[[0-9;?]*[ -/]*[@-~]")
 private val ANSI_SINGLE_REGEX = Regex("\u001B[@-Z\\\\-_]|\u001B")
 private val INVISIBLE_CTRL_REGEX = Regex("[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\uFEFF\uFFFD\u200B-\u200D\u202A-\u202E]")
 private val NOISE_TAG_REGEX = Regex("</?(?:details|summary|cite|thinking|antThinking|antml:[^>]*)[^>]*>", RegexOption.IGNORE_CASE)
+private val SYSTEM_HARNESS_DOUBLE_PREAMBLE_REGEX = Regex(
+    "(?:The following is a|Notice: This is a)\\s*<SYSTEM_(?:MESSAGE|NOTIFICATION)>[^\\n]*\\n*(?=<SYSTEM_(?:MESSAGE|NOTIFICATION)>)",
+    RegexOption.IGNORE_CASE
+)
+private val SYSTEM_HARNESS_BLOCK_REGEX = Regex(
+    "(?:(?:The following is a|Notice: This is a)\\s*)?<SYSTEM_(?:MESSAGE|NOTIFICATION)>[\\s\\S]*?</SYSTEM_(?:MESSAGE|NOTIFICATION)>",
+    RegexOption.IGNORE_CASE
+)
+private val SYSTEM_HARNESS_UNCLOSED_REGEX = Regex(
+    "(?:(?:The following is a|Notice: This is a)\\s*)?<SYSTEM_(?:MESSAGE|NOTIFICATION)>[\\s\\S]*$",
+    RegexOption.IGNORE_CASE
+)
+private val SYSTEM_HARNESS_PREAMBLE_REGEX = Regex(
+    "^(?:The following is a|Notice: This is a)\\s*<SYSTEM_(?:MESSAGE|NOTIFICATION)>[^\\n]*\\n?",
+    setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE)
+)
+private val SYSTEM_HARNESS_ORPHAN_REGEX = Regex("</?SYSTEM_(?:MESSAGE|NOTIFICATION)>", RegexOption.IGNORE_CASE)
 private val BR_TAG_REGEX = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
 private val MD_ESCAPE_REGEX = Regex("\\\\([\\\\`*_{}\\[\\]()#+\\-.!~|])")
 private val DIGEST_WITH_REPLY_REGEX = Regex(
@@ -337,7 +354,27 @@ private val DIGEST_WITH_REPLY_REGEX = Regex(
     setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
 )
 private val DIGEST_PREFIX_ONLY_REGEX = Regex("^\\s*\\[digest\\]\\s*·?\\s*", RegexOption.IGNORE_CASE)
+private val DIGEST_TRAILING_REPLY_REGEX = Regex("(?:\\s*·\\s*|\\n\\s*)reply\\s*:[\\s\\S]*$", RegexOption.IGNORE_CASE)
 private val TOOL_PREVIEW_NOTE_REGEX = Regex("\\s*\\(from tool previews\\)", RegexOption.IGNORE_CASE)
+
+/**
+ * Extracts only the compact tool/files summary from an upstream `[digest]` receipt, stripping
+ * the trailing `reply:` duplicate so showing tool logs never prints the bot's reply a second time.
+ */
+fun extractDigestToolSummary(raw: String): String {
+    if (raw.isBlank()) return ""
+    var cleaned = raw.replace("\r\n", "\n").replace('\r', '\n')
+    cleaned = ANSI_OSC_REGEX.replace(cleaned, "")
+    cleaned = ANSI_CSI_REGEX.replace(cleaned, "")
+    cleaned = ANSI_SINGLE_REGEX.replace(cleaned, "")
+    cleaned = INVISIBLE_CTRL_REGEX.replace(cleaned, "")
+    cleaned = DIGEST_PREFIX_ONLY_REGEX.replaceFirst(cleaned, "")
+    cleaned = DIGEST_TRAILING_REPLY_REGEX.replaceFirst(cleaned, "")
+    cleaned = TOOL_PREVIEW_NOTE_REGEX.replace(cleaned, "")
+    cleaned = cleaned.trim().trim('·', ' ')
+    if (cleaned.startsWith("reply:", ignoreCase = true)) return ""
+    return cleaned
+}
 
 /**
  * Cleans ANSI escape codes, invisible control characters, leaked wrapper tags, HTML entities,
@@ -350,6 +387,11 @@ fun sanitizeMessageText(raw: String, replaceBr: Boolean = true): String {
     cleaned = ANSI_CSI_REGEX.replace(cleaned, "")
     cleaned = ANSI_SINGLE_REGEX.replace(cleaned, "")
     cleaned = INVISIBLE_CTRL_REGEX.replace(cleaned, "")
+    cleaned = SYSTEM_HARNESS_DOUBLE_PREAMBLE_REGEX.replace(cleaned, "")
+    cleaned = SYSTEM_HARNESS_BLOCK_REGEX.replace(cleaned, "")
+    cleaned = SYSTEM_HARNESS_UNCLOSED_REGEX.replace(cleaned, "")
+    cleaned = SYSTEM_HARNESS_PREAMBLE_REGEX.replace(cleaned, "")
+    cleaned = SYSTEM_HARNESS_ORPHAN_REGEX.replace(cleaned, "")
     cleaned = NOISE_TAG_REGEX.replace(cleaned, "")
     cleaned = cleaned
         .replace("&nbsp;", " ")

@@ -147,6 +147,7 @@ import com.grokmaus.android.ui.components.FloatingMenuAction
 import com.grokmaus.android.ui.components.LocalMausHapticsEnabled
 import com.grokmaus.android.ui.components.MausPrimaryButton
 import com.grokmaus.android.ui.components.SimpleMarkdownText
+import com.grokmaus.android.ui.components.extractDigestToolSummary
 import com.grokmaus.android.ui.components.fingerLongPressClickable
 import com.grokmaus.android.ui.components.performMausHaptic
 import com.grokmaus.android.ui.components.pressScaleClickable
@@ -206,11 +207,7 @@ fun ChatScreen(
     val maxBubbleWidth = (screenWidthDp * 0.78f).coerceAtMost(320.dp)
 
     val visibleMessages = remember(rawMessages, uiState.hideToolLogs) {
-        rawMessages.filter { msg ->
-            if (msg.kind == "screen" || msg.kind == "compaction") false
-            else if (uiState.hideToolLogs && msg.kind == "activity") false
-            else true
-        }
+        rawMessages.filterNot { it.isHiddenFromChat(uiState.hideToolLogs) }
     }
     val reversedMessages = remember(visibleMessages) {
         visibleMessages.asReversed()
@@ -485,7 +482,7 @@ fun ChatScreen(
                             onStopSpeak = { voiceManager.stopSpeaking() },
                             onOpenMessageMenu = { anchor ->
                                 clearTextSelection()
-                                if (msg.kind != "activity" && msg.card == null) {
+                                if (msg.kind != "activity" && !msg.isDigestMessage() && msg.card == null) {
                                     longPressAnchor = anchor
                                     longPressedMessage = msg
                                 }
@@ -723,9 +720,10 @@ fun ChatScreen(
                                     modifier = Modifier
                                         .size(34.dp)
                                         .pressScaleClickable {
-                                            performMausHaptic(view, hapticsEnabled, heavy = false)
                                             val textToSend = inputText.trim()
                                             val atts = pendingAttachments
+                                            if (textToSend.isEmpty() && atts.isEmpty()) return@pressScaleClickable
+                                            performMausHaptic(view, hapticsEnabled, heavy = false)
                                             inputText = ""
                                             pendingAttachments = emptyList()
                                             scope.launch {
@@ -1230,6 +1228,42 @@ private fun MessageItemRow(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = if (detail.isNotBlank() && detail != label) "$label · $detail" else label,
+                        color = secondaryText,
+                        fontSize = 12.5.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    if (msg.isDigestMessage()) {
+        val summary = extractDigestToolSummary(msg.text.orEmpty())
+        if (summary.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 2.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(MausDimens.RadiusItem))
+                        .background(botBubbleColor.copy(alpha = 0.72f))
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Build,
+                        contentDescription = null,
+                        tint = secondaryText,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = summary,
                         color = secondaryText,
                         fontSize = 12.5.sp,
                         maxLines = 2,

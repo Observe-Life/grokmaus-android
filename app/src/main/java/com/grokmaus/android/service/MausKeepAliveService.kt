@@ -22,6 +22,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import okhttp3.sse.EventSource
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.min
 import kotlin.random.Random
 
@@ -33,6 +34,7 @@ class MausKeepAliveService : Service() {
     private var retryAttempt = 0
     private var networkAvailable = true
     private var activeConnection: ServerConnection? = null
+    private val streamGeneration = AtomicLong(0L)
 
     private lateinit var connectivityManager: ConnectivityManager
 
@@ -125,6 +127,7 @@ class MausKeepAliveService : Service() {
 
         reconnectJob?.cancel()
         closeCurrentStream()
+        val gen = streamGeneration.incrementAndGet()
 
         val cursor = app.store.loadConnections().firstOrNull { it.id == conn.id }?.lastEventId
         app.repository.updateConnectionStatus(ConnectionState.CONNECTING, "正在连接 ${conn.name}...")
@@ -134,14 +137,17 @@ class MausKeepAliveService : Service() {
             conn = conn,
             lastEventId = cursor,
             onOpen = {
+                if (gen != streamGeneration.get()) return@openEventStream
                 retryAttempt = 0
                 app.repository.updateConnectionStatus(ConnectionState.CONNECTED, "已连接 ${conn.name}")
                 updateForegroundNotification("已连接 ${conn.name} · 等待审批与消息")
             },
             onEvent = { id, data ->
+                if (gen != streamGeneration.get()) return@openEventStream
                 app.repository.handleSseEvent(id, data)
             },
             onClosedOrFailure = { err ->
+                if (gen != streamGeneration.get()) return@openEventStream
                 currentEventSource = null
                 if (!networkAvailable) return@openEventStream
                 scheduleReconnect(err?.message)
@@ -174,6 +180,7 @@ class MausKeepAliveService : Service() {
     }
 
     private fun closeCurrentStream() {
+        streamGeneration.incrementAndGet()
         runCatching { currentEventSource?.cancel() }
         currentEventSource = null
     }
