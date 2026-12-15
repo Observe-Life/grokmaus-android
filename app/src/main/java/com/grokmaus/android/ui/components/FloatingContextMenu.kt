@@ -426,7 +426,8 @@ fun AnchoredDropPopup(
     horizontalAlign: AnchorHorizontalAlign = AnchorHorizontalAlign.START,
     menuWidth: Dp = 204.dp,
     maxMenuHeight: Dp = 320.dp,
-    headerTitle: String? = null
+    headerTitle: String? = null,
+    followAnchor: Boolean = false
 ) {
     val density = LocalDensity.current
     val safeMarginPx = with(density) { MausDimens.PopupSafeMargin.roundToPx() }
@@ -434,11 +435,11 @@ fun AnchoredDropPopup(
     val gapPx = with(density) { MausDimens.MenuDropdownVerticalGap.roundToPx() }
     val shadowPaddingPx = with(density) { MausDimens.PopupShadowCanvasPadding.roundToPx() }
 
-    val frozenAnchor = remember { anchorBounds }
-    val placementHolder = remember(frozenAnchor) {
+    val resolvedAnchor = if (followAnchor) anchorBounds else remember { anchorBounds }
+    val placementHolder = remember {
         PlacementHolder(
             PopupPlacement(
-                offset = IntOffset(frozenAnchor.left, frozenAnchor.bottom),
+                offset = IntOffset(resolvedAnchor.left, resolvedAnchor.bottom),
                 expandUpward = preferUpward,
                 pivotXFraction = 0.5f
             )
@@ -449,9 +450,9 @@ fun AnchoredDropPopup(
         scaleAnim.animateTo(1f, tween(130, easing = MausMotion.PageTransitionEasing))
     }
 
-    val provider = remember(frozenAnchor, safeMarginPx, topInsetPx, gapPx, shadowPaddingPx, preferUpward, horizontalAlign) {
+    val provider = remember(resolvedAnchor, safeMarginPx, topInsetPx, gapPx, shadowPaddingPx, preferUpward, horizontalAlign) {
         AnchoredDropPositionProvider(
-            anchorWindowBounds = frozenAnchor,
+            anchorWindowBounds = resolvedAnchor,
             safeMarginPx = safeMarginPx,
             topInsetPx = topInsetPx,
             gapPx = gapPx,

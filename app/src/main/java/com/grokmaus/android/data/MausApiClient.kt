@@ -16,11 +16,13 @@ import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
 import okhttp3.sse.EventSources
+import java.io.File
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.UUID
@@ -36,6 +38,13 @@ class MausApiClient {
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .writeTimeout(25, TimeUnit.SECONDS)
+        .build()
+
+    // Dedicated client for large image/video/file uploads (up to 100MB)
+    private val uploadClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(120, TimeUnit.SECONDS)
         .build()
 
     // Dedicated SSE client: readTimeout = 0 so idle stream waits cleanly without polling
@@ -183,13 +192,11 @@ class MausApiClient {
         attachments: List<WireAttachment> = emptyList()
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
+            val composedText = composeMessageWithAttachments(text, attachments)
             val payload = buildJsonObject {
                 put("threadId", threadId)
-                put("text", text)
+                put("text", composedText)
                 put("sendId", sendId)
-                if (attachments.isNotEmpty()) {
-                    put("attachments", MausJson.parseToJsonElement(MausJson.encodeToString(attachments)))
-                }
             }.toString()
             val req = authedBuilder(conn, "/api/groups/${encodeSegment(groupId)}/messages")
                 .post(payload.toRequestBody(jsonMedia))
@@ -318,14 +325,11 @@ class MausApiClient {
         attachments: List<WireAttachment> = emptyList()
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
+            val composedText = composeMessageWithAttachments(text, attachments)
             val payload = buildJsonObject {
                 put("threadId", threadId)
-                put("text", text)
+                put("text", composedText)
                 put("sendId", sendId)
-                put("clientId", sendId)
-                if (attachments.isNotEmpty()) {
-                    put("attachments", MausJson.parseToJsonElement(MausJson.encodeToString(attachments)))
-                }
             }.toString()
             val req = authedBuilder(conn, "/api/bots/${encodeSegment(botId)}/messages")
                 .post(payload.toRequestBody(jsonMedia))
@@ -577,10 +581,10 @@ class MausApiClient {
             val req = authedBuilder(conn, "/api/attachments?uploadId=$uploadId")
                 .post(bytes.toRequestBody(mime.toMediaType()))
                 .build()
-            httpClient.newCall(req).execute().use { resp ->
+            uploadClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
-                    throw ApiException(resp.code, extractErrorMessage(body) ?: "上传图片失败")
+                    throw ApiException(resp.code, extractErrorMessage(body) ?: "上传图片失败 (${resp.code})")
                 }
                 val obj = MausJson.parseToJsonElement(body).jsonObject
                 val path = obj["path"]?.jsonPrimitive?.content ?: ""
@@ -606,7 +610,7 @@ class MausApiClient {
             val req = authedBuilder(conn, "/api/files?name=$encName&uploadId=$uploadId")
                 .post(bytes.toRequestBody(mime.toMediaType()))
                 .build()
-            httpClient.newCall(req).execute().use { resp ->
+            uploadClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     throw ApiException(resp.code, extractErrorMessage(body) ?: "上传文件失败 (${resp.code})")
@@ -617,6 +621,36 @@ class MausApiClient {
                     kind = "file",
                     path = path,
                     mime = obj["mime"]?.jsonPrimitive?.content ?: mime,
+                    name = obj["name"]?.jsonPrimitive?.content ?: fileName
+                )
+            }
+        }
+    }
+
+    suspend fun uploadFileFromFile(
+        conn: ServerConnection,
+        mime: String,
+        file: File,
+        fileName: String
+    ): Result<WireAttachment> = withContext(Dispatchers.IO) {
+        runCatching {
+            val uploadId = UUID.randomUUID().toString()
+            val encName = encodeSegment(fileName)
+            val safeMime = mime.ifBlank { "application/octet-stream" }
+            val req = authedBuilder(conn, "/api/files?name=$encName&uploadId=$uploadId")
+                .post(file.asRequestBody(safeMime.toMediaType()))
+                .build()
+            uploadClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw ApiException(resp.code, extractErrorMessage(body) ?: "上传文件失败 (${resp.code})")
+                }
+                val obj = MausJson.parseToJsonElement(body).jsonObject
+                val path = obj["path"]?.jsonPrimitive?.content ?: ""
+                WireAttachment(
+                    kind = "file",
+                    path = path,
+                    mime = obj["mime"]?.jsonPrimitive?.content ?: safeMime,
                     name = obj["name"]?.jsonPrimitive?.content ?: fileName
                 )
             }
@@ -699,6 +733,100 @@ class MausApiClient {
         if (path.startsWith("/api/")) return "$base$path"
         val fileName = path.replace('\\', '/').substringAfterLast('/')
         return "$base/api/attachments/${encodeSegment(fileName)}"
+    }
+
+    suspend fun fetchAttachmentImageBytes(
+        conn: ServerConnection,
+        attachmentPath: String,
+        threadId: String? = null,
+        messageId: String? = null
+    ): Result<ByteArray> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = conn.baseUrl.trimEnd('/')
+            var lastCode = 0
+            var lastError = "加载失败"
+
+            fun executeImageRequest(req: Request): ByteArray? {
+                return try {
+                    httpClient.newCall(req).execute().use { resp ->
+                        lastCode = resp.code
+                        val ctype = resp.header("Content-Type")?.lowercase().orEmpty()
+                        val bytes = resp.body?.bytes()
+                        if (resp.isSuccessful && bytes != null && bytes.isNotEmpty() &&
+                            !ctype.startsWith("text/html") &&
+                            !ctype.startsWith("application/json")
+                        ) {
+                            bytes
+                        } else {
+                            if (!resp.isSuccessful) {
+                                lastError = "HTTP ${resp.code}"
+                            }
+                            null
+                        }
+                    }
+                } catch (t: Throwable) {
+                    if (lastCode == 0) lastError = t.message ?: "网络异常"
+                    null
+                }
+            }
+
+            // 1. Primary URL via buildAttachmentUrl
+            val primaryUrl = if (attachmentPath.isNotBlank()) buildAttachmentUrl(conn, attachmentPath) else ""
+            if (primaryUrl.isNotBlank()) {
+                val isSameServer = primaryUrl.startsWith(base, ignoreCase = true)
+                val req1 = Request.Builder()
+                    .url(primaryUrl)
+                    .apply {
+                        if (isSameServer && conn.token.isNotBlank()) {
+                            header("Authorization", "Bearer ${conn.token}")
+                        }
+                    }
+                    .get()
+                    .build()
+                executeImageRequest(req1)?.let { return@runCatching it }
+            }
+
+            val canQueryThread = !threadId.isNullOrBlank() &&
+                !messageId.isNullOrBlank() &&
+                !messageId.startsWith("local_")
+
+            // 2. Thread message workspace/file route (POST /api/threads/:t/messages/:m/file)
+            if (canQueryThread && attachmentPath.isNotBlank()) {
+                val payload = buildJsonObject { put("path", attachmentPath) }.toString()
+                val req2 = authedBuilder(
+                    conn,
+                    "/api/threads/${encodeSegment(threadId!!)}/messages/${encodeSegment(messageId!!)}/file"
+                )
+                    .post(payload.toRequestBody(jsonMedia))
+                    .build()
+                executeImageRequest(req2)?.let { return@runCatching it }
+            }
+
+            // 3. Thread message inline image route (GET /api/threads/:t/messages/:m/image)
+            if (canQueryThread) {
+                val req3 = authedBuilder(
+                    conn,
+                    "/api/threads/${encodeSegment(threadId!!)}/messages/${encodeSegment(messageId!!)}/image"
+                )
+                    .get()
+                    .build()
+                executeImageRequest(req3)?.let { return@runCatching it }
+            }
+
+            // 4. Query-token fallback for reverse proxies that strip Authorization headers
+            if (primaryUrl.isNotBlank() &&
+                primaryUrl.startsWith(base, ignoreCase = true) &&
+                conn.token.isNotBlank() &&
+                !primaryUrl.contains("token=", ignoreCase = true)
+            ) {
+                val sep = if (primaryUrl.contains('?')) '&' else '?'
+                val tokenUrl = "${primaryUrl}${sep}token=${encodeSegment(conn.token)}"
+                val req4 = Request.Builder().url(tokenUrl).get().build()
+                executeImageRequest(req4)?.let { return@runCatching it }
+            }
+
+            throw ApiException(lastCode, if (lastCode > 0) "图片加载失败 ($lastCode)" else lastError)
+        }
     }
 
     fun openEventStream(
@@ -784,6 +912,42 @@ class MausApiClient {
 
     companion object {
         private const val TAG = "MausApiClient"
+
+        internal fun escapeXmlAttribute(value: String): String {
+            return value
+                .replace("&", "&amp;")
+                .replace("\"", "&quot;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\t", "&#9;")
+                .replace("\r", "&#13;")
+                .replace("\n", "&#10;")
+        }
+
+        internal fun composeMessageWithAttachments(
+            text: String,
+            attachments: List<WireAttachment>
+        ): String {
+            val parts = mutableListOf<String>()
+            val trimmed = text.trim()
+            if (trimmed.isNotEmpty()) {
+                parts.add(trimmed)
+            }
+            attachments.forEach { att ->
+                val path = att.path?.takeIf { it.isNotBlank() } ?: return@forEach
+                val safePath = escapeXmlAttribute(path)
+                val fallbackName = path.replace('\\', '/').substringAfterLast('/').ifBlank {
+                    if (att.kind == "image") "image" else "file"
+                }
+                val safeName = escapeXmlAttribute(att.name?.takeIf { it.isNotBlank() } ?: fallbackName)
+                if (att.kind == "image") {
+                    parts.add("<attached-image path=\"$safePath\" name=\"$safeName\" />")
+                } else {
+                    parts.add("<attached-file path=\"$safePath\" name=\"$safeName\" />")
+                }
+            }
+            return parts.joinToString("\n\n")
+        }
 
         private fun JsonObject.firstStr(vararg keys: String): String {
             for (k in keys) {

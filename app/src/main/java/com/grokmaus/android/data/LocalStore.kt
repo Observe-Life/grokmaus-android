@@ -114,6 +114,12 @@ class LocalStore(context: Context) {
         prefs.edit().putString(KEY_CHAT_FONT_SCALE, scale.name).apply()
     }
 
+    fun isLandscapeEnabled(): Boolean = prefs.getBoolean(KEY_LANDSCAPE_ENABLED, false)
+
+    fun setLandscapeEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_LANDSCAPE_ENABLED, enabled).apply()
+    }
+
     fun loadNotificationPrefs(): NotificationPreferences {
         val raw = prefs.getString(KEY_NOTIFICATION_PREFS, null) ?: return NotificationPreferences()
         return runCatching {
@@ -125,6 +131,28 @@ class LocalStore(context: Context) {
         prefs.edit().putString(KEY_NOTIFICATION_PREFS, MausJson.encodeToString(value)).apply()
     }
 
+    fun loadFailedMessages(): Map<String, List<WireMessage>> {
+        val raw = prefs.getString(KEY_FAILED_MESSAGES, null) ?: return emptyMap()
+        return runCatching {
+            MausJson.decodeFromString<Map<String, List<WireMessage>>>(raw)
+        }.getOrDefault(emptyMap())
+    }
+
+    fun saveFailedMessages(messagesByThread: Map<String, List<WireMessage>>) {
+        val trimmed = LinkedHashMap<String, List<WireMessage>>()
+        var remaining = 30
+        messagesByThread.forEach { (tid, list) ->
+            if (remaining <= 0) return@forEach
+            val failed = list.filter { it.localFailed }
+            if (failed.isNotEmpty()) {
+                val slice = failed.takeLast(remaining)
+                trimmed[tid] = slice
+                remaining -= slice.size
+            }
+        }
+        prefs.edit().putString(KEY_FAILED_MESSAGES, MausJson.encodeToString(trimmed)).apply()
+    }
+
     companion object {
         private const val KEY_CONNECTIONS = "connections"
         private const val KEY_ACTIVE_CONN_ID = "active_connection_id"
@@ -134,9 +162,11 @@ class LocalStore(context: Context) {
         private const val KEY_PREFER_COMPUTER_VOICE = "prefer_computer_voice"
         private const val KEY_AUTO_SPEAK_REPLIES = "auto_speak_replies"
         private const val KEY_HAPTICS_ENABLED = "haptics_enabled"
+        private const val KEY_LANDSCAPE_ENABLED = "landscape_enabled"
         private const val KEY_NOTIFIED_KEYS = "notified_keys"
         private const val KEY_DRAFTS = "thread_drafts"
         private const val KEY_CHAT_FONT_SCALE = "chat_font_scale"
         private const val KEY_NOTIFICATION_PREFS = "notification_prefs"
+        private const val KEY_FAILED_MESSAGES = "failed_messages"
     }
 }

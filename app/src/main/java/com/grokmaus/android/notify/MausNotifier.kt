@@ -89,7 +89,7 @@ class MausNotifier(private val context: Context) {
         )
         return NotificationCompat.Builder(context, CHANNEL_KEEPALIVE)
             .setSmallIcon(R.drawable.ic_maus_launcher_fg)
-            .setContentTitle("OpenMausBot（非官方）后台服务")
+            .setContentTitle("OpenMausBot 后台服务")
             .setContentText(statusText)
             .setOngoing(false)
             .setSilent(true)
@@ -133,7 +133,7 @@ class MausNotifier(private val context: Context) {
         if (hideLockScreenContent) {
             val publicVersion = NotificationCompat.Builder(context, CHANNEL_APPROVAL)
                 .setSmallIcon(R.drawable.ic_maus_launcher_fg)
-                .setContentTitle("OpenMausBot（非官方）")
+                .setContentTitle("OpenMausBot")
                 .setContentText("收到一条待处理的审批/提问")
                 .setAutoCancel(true)
                 .build()
@@ -241,7 +241,7 @@ class MausNotifier(private val context: Context) {
         if (hideLockScreenContent) {
             val publicVersion = NotificationCompat.Builder(context, CHANNEL_MESSAGE)
                 .setSmallIcon(R.drawable.ic_maus_launcher_fg)
-                .setContentTitle("OpenMausBot（非官方）")
+                .setContentTitle("OpenMausBot")
                 .setContentText("收到一条新回复")
                 .setAutoCancel(true)
                 .build()

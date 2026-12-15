@@ -5,6 +5,8 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.speech.RecognizerIntent
@@ -27,10 +29,12 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +49,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -87,6 +92,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -111,10 +117,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -124,6 +132,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.PlatformTextStyle
@@ -136,10 +145,10 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
 import com.grokmaus.android.data.AppUiState
 import com.grokmaus.android.data.ConnectionState
 import com.grokmaus.android.data.MessageReaction
@@ -163,6 +172,7 @@ import com.grokmaus.android.ui.components.SimpleMarkdownText
 import com.grokmaus.android.ui.components.buildChatFeedItems
 import com.grokmaus.android.ui.components.buildLiveTimelineItem
 import com.grokmaus.android.ui.components.extractDigestToolSummary
+import com.grokmaus.android.ui.components.extractTranscriptAttachments
 import com.grokmaus.android.ui.components.fingerLongPressClickable
 import com.grokmaus.android.ui.components.performMausHaptic
 import com.grokmaus.android.ui.components.pressScaleClickable
@@ -179,6 +189,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -231,6 +243,35 @@ private enum class ComposerTrailingMode {
     MIC
 }
 
+private data class ImagePreviewRequest(
+    val path: String,
+    val title: String?,
+    val messageId: String?
+)
+
+internal fun computeImageBubbleSizeDp(
+    widthPx: Int,
+    heightPx: Int,
+    maxWidthDp: Float,
+    maxHeightDp: Float = 300f,
+    minWidthDp: Float = 108f,
+    minHeightDp: Float = 96f
+): Pair<Float, Float> {
+    if (widthPx <= 0 || heightPx <= 0) {
+        return minOf(maxWidthDp, 180f) to 135f
+    }
+    val ratio = (widthPx.toFloat() / heightPx.toFloat()).coerceIn(0.45f, 2.2f)
+    return if (ratio >= 1f) {
+        val w = maxWidthDp.coerceAtLeast(minWidthDp)
+        val h = (w / ratio).coerceIn(minHeightDp, maxHeightDp)
+        w to h
+    } else {
+        val w = minOf(maxWidthDp, maxHeightDp * ratio).coerceAtLeast(minWidthDp)
+        val h = (w / ratio).coerceAtMost(maxHeightDp)
+        w to h
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ChatScreen(
@@ -243,6 +284,10 @@ fun ChatScreen(
     uiState: AppUiState,
     voiceManager: MausVoiceManager,
     buildAttachmentUrl: (String) -> String?,
+    getCachedImageBitmap: (String) -> Bitmap? = { null },
+    onLoadAttachmentBitmap: suspend (path: String, threadId: String?, messageId: String?) -> Result<Bitmap> = { _, _, _ ->
+        Result.failure(IllegalStateException("未提供图片加载器"))
+    },
     onBack: () -> Unit,
     onSelectThread: (String) -> Unit,
     onCreateThread: suspend () -> Result<String?>,
@@ -253,6 +298,7 @@ fun ChatScreen(
     onDeleteFailedMessage: (String) -> Unit,
     onUploadImage: suspend (String, ByteArray, String) -> Result<WireAttachment>,
     onUploadFile: suspend (String, ByteArray, String) -> Result<WireAttachment>,
+    onUploadMediaFile: suspend (String, File, String) -> Result<WireAttachment>,
     onApproveCard: suspend (WireMessage, Boolean, Boolean) -> Result<Unit>,
     onAnswerQuestion: suspend (WireMessage, String) -> Result<Unit>,
     onToggleReaction: suspend (messageId: String, emoji: String) -> Result<Unit>,
@@ -290,6 +336,8 @@ fun ChatScreen(
     var pendingAttachments by remember(threadId) { mutableStateOf<List<WireAttachment>>(emptyList()) }
     var isUploadingAttachment by remember { mutableStateOf(false) }
     var showAttachmentMenu by remember { mutableStateOf(false) }
+    var pendingAttachmentMenu by remember { mutableStateOf(false) }
+    var previewImageTarget by remember { mutableStateOf<ImagePreviewRequest?>(null) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showModelMenu by remember { mutableStateOf(false) }
     var showSessionMenu by remember { mutableStateOf(false) }
@@ -305,8 +353,27 @@ fun ChatScreen(
     var loadOlderFailed by remember(threadId) { mutableStateOf(false) }
     var loadOlderErrorDetail by remember(threadId) { mutableStateOf<String?>(null) }
     val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val isImeVisible = WindowInsets.isImeVisible
     val view = LocalView.current
     val hapticsEnabled = LocalMausHapticsEnabled.current
+
+    LaunchedEffect(pendingAttachmentMenu, isImeVisible) {
+        if (!pendingAttachmentMenu) return@LaunchedEffect
+        if (isImeVisible) {
+            delay(420L)
+            if (pendingAttachmentMenu) {
+                pendingAttachmentMenu = false
+                showAttachmentMenu = true
+            }
+        } else {
+            delay(70L)
+            if (pendingAttachmentMenu) {
+                pendingAttachmentMenu = false
+                showAttachmentMenu = true
+            }
+        }
+    }
 
     fun updateDraftInput(next: String) {
         inputText = next
@@ -398,26 +465,37 @@ fun ChatScreen(
     fun handleSelectedUri(uri: Uri, asImage: Boolean) {
         scope.launch {
             isUploadingAttachment = true
-            val readResult = withContext(Dispatchers.IO) {
-                readUriPayload(context, uri, defaultName = if (asImage) "photo.jpg" else "file.bin", maxBytes = 20 * 1024 * 1024)
-            }
-            readResult.onSuccess { (name, mime, bytes) ->
-                val resolvedAsImage = asImage || mime.startsWith("image/")
-                val uploadRes = if (resolvedAsImage && mime.startsWith("image/")) {
-                    onUploadImage(mime, bytes, name)
-                } else {
-                    onUploadFile(mime, bytes, name)
+            var tempUploadFile: File? = null
+            try {
+                val prepared = withContext(Dispatchers.IO) {
+                    prepareUriForUpload(context, uri, preferImage = asImage)
                 }
-                uploadRes.onSuccess { att ->
-                    pendingAttachments = pendingAttachments + att
-                    Toast.makeText(context, "已添加：$name", Toast.LENGTH_SHORT).show()
+                prepared.onSuccess { payload ->
+                    tempUploadFile = payload.tempFile
+                    val uploadRes = if (payload.isImage) {
+                        val bytes = payload.bytes ?: payload.tempFile?.readBytes() ?: ByteArray(0)
+                        onUploadImage(payload.mime, bytes, payload.name)
+                    } else {
+                        val file = payload.tempFile
+                        if (file != null) {
+                            onUploadMediaFile(payload.mime, file, payload.name)
+                        } else {
+                            onUploadFile(payload.mime, payload.bytes ?: ByteArray(0), payload.name)
+                        }
+                    }
+                    uploadRes.onSuccess { att ->
+                        pendingAttachments = pendingAttachments + att
+                        Toast.makeText(context, "已添加：${payload.name}", Toast.LENGTH_SHORT).show()
+                    }.onFailure { err ->
+                        Toast.makeText(context, "上传失败：${err.message}", Toast.LENGTH_SHORT).show()
+                    }
                 }.onFailure { err ->
-                    Toast.makeText(context, "上传失败：${err.message}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, err.message ?: "读取文件失败", Toast.LENGTH_SHORT).show()
                 }
-            }.onFailure { err ->
-                Toast.makeText(context, err.message ?: "读取文件失败", Toast.LENGTH_SHORT).show()
+            } finally {
+                tempUploadFile?.delete()
+                isUploadingAttachment = false
             }
-            isUploadingAttachment = false
         }
     }
 
@@ -679,7 +757,14 @@ fun ChatScreen(
                                     userTextColor = userTextColor,
                                     borderColor = borderColor,
                                     activeConnection = uiState.activeConnection,
+                                    threadId = threadId,
                                     buildAttachmentUrl = buildAttachmentUrl,
+                                    getCachedImageBitmap = getCachedImageBitmap,
+                                    onLoadAttachmentBitmap = onLoadAttachmentBitmap,
+                                    onPreviewImage = { path, label, msgId ->
+                                        clearTextSelection()
+                                        previewImageTarget = ImagePreviewRequest(path, label, msgId)
+                                    },
                                     isSpeaking = speakingMessageId == msg.id,
                                     onStopSpeak = { voiceManager.stopSpeaking() },
                                     onRetryFailed = {
@@ -804,7 +889,7 @@ fun ChatScreen(
                 }
                 }
 
-                // Floating scroll-to-bottom button
+                // Floating scroll-to-bottom button (centered at bottom)
                 ScrollToBottomFab(
                     visible = showScrollToBottom,
                     surfaceColor = surfaceColor,
@@ -815,8 +900,8 @@ fun ChatScreen(
                         scope.launch { listState.animateScrollToItem(0) }
                     },
                     modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = MausDimens.ScreenHorizontal, bottom = 10.dp)
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 10.dp)
                 )
             }
 
@@ -901,7 +986,13 @@ fun ChatScreen(
                                 if (rect != attachmentButtonBounds) attachmentButtonBounds = rect
                             }
                             .pressScaleClickable(enabled = !isUploadingAttachment) {
-                                showAttachmentMenu = true
+                                clearTextSelection()
+                                if (isImeVisible) {
+                                    keyboardController?.hide()
+                                    pendingAttachmentMenu = true
+                                } else {
+                                    showAttachmentMenu = true
+                                }
                             }
                             .clip(CircleShape)
                             .background(botBubbleColor),
@@ -922,12 +1013,13 @@ fun ChatScreen(
                             preferUpward = true,
                             horizontalAlign = AnchorHorizontalAlign.START,
                             menuWidth = 172.dp,
+                            followAnchor = true,
                             actions = listOf(
                                 FloatingMenuAction(
                                     icon = Icons.Outlined.Image,
-                                    label = "选择照片",
+                                    label = "照片与视频",
                                     onClick = {
-                                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
                                     }
                                 ),
                                 FloatingMenuAction(
@@ -1113,22 +1205,22 @@ fun ChatScreen(
             }
         }
 
-        // Translucent Flat Capsule Top Bar with seamless 6-stop smooth fade backdrop
+        // Translucent flat top pills + airy translucent top mist fade
         val isDarkHeader = isMausDarkTheme()
-        val headerPillBg = if (isDarkHeader) Color(0xFF18181E).copy(alpha = 0.76f) else Color.White.copy(alpha = 0.78f)
-        val headerPillBorder = if (isDarkHeader) Color(0x24FFFFFF) else Color(0x18000000)
+        val headerPillBg = if (isDarkHeader) Color(0xFF18181E).copy(alpha = 0.88f) else Color.White.copy(alpha = 0.90f)
+        val headerPillBorder = if (isDarkHeader) Color(0x28FFFFFF) else Color(0x1C000000)
 
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
                 .background(
                     Brush.verticalGradient(
                         colorStops = arrayOf(
-                            0.00f to surfaceColor.copy(alpha = 0.96f),
-                            0.32f to surfaceColor.copy(alpha = 0.86f),
-                            0.56f to surfaceColor.copy(alpha = 0.56f),
-                            0.76f to surfaceColor.copy(alpha = 0.24f),
+                            0.00f to surfaceColor.copy(alpha = 0.84f),
+                            0.36f to surfaceColor.copy(alpha = 0.74f),
+                            0.58f to surfaceColor.copy(alpha = 0.50f),
+                            0.76f to surfaceColor.copy(alpha = 0.22f),
                             0.90f to surfaceColor.copy(alpha = 0.06f),
                             1.00f to Color.Transparent
                         )
@@ -1136,7 +1228,7 @@ fun ChatScreen(
                 )
                 .statusBarsPadding()
                 .padding(horizontal = MausDimens.ScreenHorizontal)
-                .padding(top = MausDimens.TopBarVerticalPadding, bottom = 34.dp)
+                .padding(top = MausDimens.TopBarVerticalPadding, bottom = 26.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1539,7 +1631,7 @@ fun ChatScreen(
     val targetMsg = longPressedMessage
     if (targetMsg != null) {
         val myReaction = targetMsg.reactions?.firstOrNull { it.by == "user" }?.emoji
-        val copyableText = sanitizeMessageText(targetMsg.fallbackDisplayText()).trim()
+        val copyableText = sanitizeMessageText(extractTranscriptAttachments(targetMsg.fallbackDisplayText()).displayText).trim()
         AnchoredMessageReactionMenu(
             anchorOffset = longPressAnchor,
             myReaction = myReaction,
@@ -1577,6 +1669,18 @@ fun ChatScreen(
                     preferComputerVoice = uiState.preferComputerVoice
                 )
             }
+        )
+    }
+
+    previewImageTarget?.let { target ->
+        FullScreenImageViewerDialog(
+            attachmentPath = target.path,
+            threadId = threadId,
+            messageId = target.messageId,
+            title = target.title,
+            getCachedImageBitmap = getCachedImageBitmap,
+            onLoadAttachmentBitmap = onLoadAttachmentBitmap,
+            onDismiss = { previewImageTarget = null }
         )
     }
 }
@@ -1649,7 +1753,11 @@ private fun MessageItemRow(
     userTextColor: Color,
     borderColor: Color,
     activeConnection: ServerConnection?,
+    threadId: String,
     buildAttachmentUrl: (String) -> String?,
+    getCachedImageBitmap: (String) -> Bitmap?,
+    onLoadAttachmentBitmap: suspend (path: String, threadId: String?, messageId: String?) -> Result<Bitmap>,
+    onPreviewImage: (path: String, title: String?, messageId: String?) -> Unit,
     isSpeaking: Boolean,
     onStopSpeak: () -> Unit,
     onRetryFailed: () -> Unit,
@@ -1759,8 +1867,15 @@ private fun MessageItemRow(
         return
     }
 
-    val bodyText = sanitizeMessageText(msg.fallbackDisplayText()).trim()
-    val attachments = msg.attachments.orEmpty()
+    val parsedTranscript = remember(msg.id, msg.text, msg.inbox, msg.automation, msg.comm) {
+        extractTranscriptAttachments(msg.fallbackDisplayText())
+    }
+    val bodyText = sanitizeMessageText(parsedTranscript.displayText).trim()
+    val attachments = remember(msg.attachments, parsedTranscript.attachments) {
+        val explicit = msg.attachments.orEmpty()
+        val existingPaths = explicit.mapNotNull { it.path?.takeIf { p -> p.isNotBlank() } }.toSet()
+        explicit + parsedTranscript.attachments.filter { it.path.isNullOrBlank() || it.path !in existingPaths }
+    }
     if (bodyText.isEmpty() && attachments.isEmpty()) return
 
     val senderBadge = if (!isUser && !msg.from?.name.isNullOrBlank() && msg.from?.botId != currentBotId) {
@@ -1789,13 +1904,19 @@ private fun MessageItemRow(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     attachments.forEach { att ->
                         val attachmentUrl = att.path?.takeIf { it.isNotBlank() }?.let { buildAttachmentUrl(it) }
-                        val openAttachment: () -> Unit = {
-                            val targetUrl = attachmentUrl ?: att.path?.takeIf {
-                                it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
-                            }
-                            if (!targetUrl.isNullOrBlank()) {
+                        val directUrl = att.path?.takeIf {
+                            it.startsWith("http://", ignoreCase = true) ||
+                                it.startsWith("https://", ignoreCase = true) ||
+                                it.startsWith("content://", ignoreCase = true) ||
+                                it.startsWith("file://", ignoreCase = true)
+                        }
+                        val resolvedImageUrl = attachmentUrl ?: directUrl
+                        val openExternalAttachment: () -> Unit = {
+                            val rawTarget = resolvedImageUrl
+                            if (!rawTarget.isNullOrBlank()) {
+                                val authTarget = appendQueryTokenIfServerUrl(rawTarget, activeConnection)
                                 runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authTarget)))
                                 }.onFailure {
                                     Toast.makeText(context, "无法打开附件链接", Toast.LENGTH_SHORT).show()
                                 }
@@ -1804,22 +1925,22 @@ private fun MessageItemRow(
                             }
                         }
 
-                        if (att.kind == "image" && attachmentUrl != null && activeConnection != null) {
-                            val req = ImageRequest.Builder(context)
-                                .data(attachmentUrl)
-                                .addHeader("Authorization", "Bearer ${activeConnection.token}")
-                                .crossfade(true)
-                                .build()
-                            AsyncImage(
-                                model = req,
-                                contentDescription = att.name ?: "图片附件",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .widthIn(max = 240.dp)
-                                    .height(170.dp)
-                                    .clip(RoundedCornerShape(MausDimens.RadiusContainer))
-                                    .background(botBubbleColor)
-                                    .fingerLongPressClickable(onClick = openAttachment, onLongPress = onOpenMessageMenu)
+                        if (att.kind == "image") {
+                            val imgPath = att.path.orEmpty()
+                            ChatAttachmentImage(
+                                attachmentPath = imgPath,
+                                threadId = threadId,
+                                messageId = msg.id,
+                                label = att.name,
+                                maxBubbleWidth = maxBubbleWidth,
+                                placeholderBg = botBubbleColor,
+                                primaryText = primaryText,
+                                secondaryText = secondaryText,
+                                borderColor = borderColor,
+                                getCachedImageBitmap = getCachedImageBitmap,
+                                onLoadAttachmentBitmap = onLoadAttachmentBitmap,
+                                onOpenPreview = { onPreviewImage(imgPath, att.name, msg.id) },
+                                onLongPress = onOpenMessageMenu
                             )
                         } else if (att.kind == "audio") {
                             val durLabel = att.durationMs?.takeIf { it > 0L }?.let { ms ->
@@ -1830,7 +1951,7 @@ private fun MessageItemRow(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(MausDimens.RadiusItem))
                                     .background(if (isUser) userBubbleColor.copy(alpha = 0.88f) else botBubbleColor)
-                                    .fingerLongPressClickable(onClick = openAttachment, onLongPress = onOpenMessageMenu)
+                                    .fingerLongPressClickable(onClick = openExternalAttachment, onLongPress = onOpenMessageMenu)
                                     .padding(horizontal = 12.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -1862,15 +1983,15 @@ private fun MessageItemRow(
                         } else if (att.kind == "file") {
                             val parts = (att.name ?: "文档附件").split("·")
                             val titleText = parts.first().trim()
+                            val isVideo = isVideoAttachment(att)
                             val subText = parts.getOrNull(1)?.trim()
-                                ?: att.path?.takeIf { it.isNotBlank() }
-                                ?: ""
+                                ?: (if (isVideo) "视频附件" else att.path?.takeIf { it.isNotBlank() } ?: "")
                             Row(
                                 modifier = Modifier
                                     .widthIn(max = maxBubbleWidth)
                                     .clip(RoundedCornerShape(MausDimens.CardCorner))
                                     .background(if (isUser) userBubbleColor.copy(alpha = 0.88f) else botBubbleColor)
-                                    .fingerLongPressClickable(onClick = openAttachment, onLongPress = onOpenMessageMenu)
+                                    .fingerLongPressClickable(onClick = openExternalAttachment, onLongPress = onOpenMessageMenu)
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -1879,15 +2000,22 @@ private fun MessageItemRow(
                                         .size(34.dp)
                                         .clip(RoundedCornerShape(MausDimens.RadiusSmall))
                                         .background(
-                                            if (isUser) userTextColor.copy(alpha = 0.14f)
-                                            else Color(0xFFF5B700).copy(alpha = 0.16f)
+                                            when {
+                                                isUser -> userTextColor.copy(alpha = 0.14f)
+                                                isVideo -> Color(0xFF007AFF).copy(alpha = 0.14f)
+                                                else -> Color(0xFFF5B700).copy(alpha = 0.16f)
+                                            }
                                         ),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Description,
+                                        imageVector = if (isVideo) Icons.Rounded.Videocam else Icons.Rounded.Description,
                                         contentDescription = null,
-                                        tint = if (isUser) userTextColor else Color(0xFFD99B00),
+                                        tint = when {
+                                            isUser -> userTextColor
+                                            isVideo -> Color(0xFF007AFF)
+                                            else -> Color(0xFFD99B00)
+                                        },
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -1917,7 +2045,7 @@ private fun MessageItemRow(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(MausDimens.RadiusItem))
                                     .background(if (isUser) userBubbleColor.copy(alpha = 0.88f) else botBubbleColor)
-                                    .fingerLongPressClickable(onClick = openAttachment, onLongPress = onOpenMessageMenu)
+                                    .fingerLongPressClickable(onClick = openExternalAttachment, onLongPress = onOpenMessageMenu)
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -2556,16 +2684,37 @@ private fun resolveGroupedBubbleShape(
     }
 }
 
-private fun readUriPayload(
+private data class PreparedUploadPayload(
+    val name: String,
+    val mime: String,
+    val isImage: Boolean,
+    val bytes: ByteArray? = null,
+    val tempFile: File? = null
+)
+
+private val VIDEO_EXTENSIONS = setOf("mp4", "mov", "webm", "mkv", "m4v", "avi", "3gp")
+private val SUPPORTED_IMAGE_MIMES = setOf("image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif")
+
+private fun isVideoAttachment(att: WireAttachment): Boolean {
+    if (att.mime?.startsWith("video/", ignoreCase = true) == true) return true
+    val ext = (att.name ?: att.path).orEmpty().substringAfterLast('.', "").lowercase()
+    return ext in VIDEO_EXTENSIONS
+}
+
+private fun prepareUriForUpload(
     context: Context,
     uri: Uri,
-    defaultName: String,
-    maxBytes: Int
-): Result<Triple<String, String, ByteArray>> {
+    preferImage: Boolean
+): Result<PreparedUploadPayload> {
     return runCatching {
         val resolver = context.contentResolver
-        var displayName = defaultName
-        var size = -1L
+        val rawMime = resolver.getType(uri)?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+        var displayName = when {
+            rawMime.startsWith("video/") -> "video.mp4"
+            rawMime.startsWith("image/") || preferImage -> "photo.jpg"
+            else -> "file.bin"
+        }
+        var reportedSize = -1L
         resolver.query(uri, null, null, null, null)?.use { cursor ->
             if (cursor.moveToFirst()) {
                 val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
@@ -2574,20 +2723,458 @@ private fun readUriPayload(
                 }
                 val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
                 if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
-                    size = cursor.getLong(sizeIdx)
+                    reportedSize = cursor.getLong(sizeIdx)
                 }
             }
         }
-        if (size > maxBytes) {
-            throw IllegalArgumentException("文件超过 20MB 上限，请压缩后再传")
+        val ext = displayName.substringAfterLast('.', "").lowercase()
+        val inferredVideo = rawMime.startsWith("video/") || ext in VIDEO_EXTENSIONS
+        val inferredImage = !inferredVideo && (rawMime.startsWith("image/") || preferImage)
+
+        val maxFileBytes = 100L * 1024L * 1024L
+        val maxImageBytes = 10L * 1024L * 1024L
+
+        if (inferredImage) {
+            if (reportedSize > 50L * 1024L * 1024L) {
+                throw IllegalArgumentException("图片文件过大，请选择 50MB 以内图片")
+            }
+            val rawBytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: throw IllegalStateException("无法读取所选图片")
+            val effectiveMime = if (rawMime in SUPPORTED_IMAGE_MIMES) {
+                if (rawMime == "image/jpg") "image/jpeg" else rawMime
+            } else ""
+
+            if (effectiveMime.isNotEmpty() && rawBytes.size <= maxImageBytes) {
+                return@runCatching PreparedUploadPayload(
+                    name = displayName,
+                    mime = effectiveMime,
+                    isImage = true,
+                    bytes = rawBytes
+                )
+            }
+            // Compress/convert HEIC or oversized image into <= 10MB JPEG
+            val compressed = compressImageToJpeg(rawBytes, maxEdge = 2400, maxBytes = maxImageBytes.toInt())
+            if (compressed != null) {
+                val stem = displayName.substringBeforeLast('.', displayName).ifBlank { "photo" }
+                return@runCatching PreparedUploadPayload(
+                    name = "$stem.jpg",
+                    mime = "image/jpeg",
+                    isImage = true,
+                    bytes = compressed
+                )
+            }
+            if (rawBytes.size > maxImageBytes) {
+                throw IllegalArgumentException("图片压缩后仍超过 10MB 上限")
+            }
+            return@runCatching PreparedUploadPayload(
+                name = displayName,
+                mime = effectiveMime.ifBlank { "image/jpeg" },
+                isImage = true,
+                bytes = rawBytes
+            )
         }
-        val mime = resolver.getType(uri) ?: "application/octet-stream"
-        val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: throw IllegalStateException("无法读取所选文件")
-        if (bytes.size > maxBytes) {
-            throw IllegalArgumentException("文件超过 20MB 上限，请压缩后再传")
+
+        if (reportedSize > maxFileBytes) {
+            throw IllegalArgumentException("文件超过 100MB 上限，请压缩后再传")
         }
-        Triple(displayName, mime, bytes)
+        val safeMime = when {
+            rawMime.isNotBlank() -> rawMime
+            inferredVideo -> "video/mp4"
+            else -> "application/octet-stream"
+        }
+        val tmpFile = File.createTempFile("maus_upload_", "_${displayName.takeLast(24).replace(Regex("[^a-zA-Z0-9._-]"), "_")}", context.cacheDir)
+        try {
+            var copied = 0L
+            resolver.openInputStream(uri)?.use { input ->
+                tmpFile.outputStream().use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        copied += n
+                        if (copied > maxFileBytes) {
+                            throw IllegalArgumentException("文件超过 100MB 上限，请压缩后再传")
+                        }
+                        out.write(buf, 0, n)
+                    }
+                }
+            } ?: throw IllegalStateException("无法读取所选文件")
+            PreparedUploadPayload(
+                name = displayName,
+                mime = safeMime,
+                isImage = false,
+                tempFile = tmpFile
+            )
+        } catch (t: Throwable) {
+            tmpFile.delete()
+            throw t
+        }
+    }
+}
+
+private fun compressImageToJpeg(rawBytes: ByteArray, maxEdge: Int, maxBytes: Int): ByteArray? {
+    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
+    if (opts.outWidth <= 0 || opts.outHeight <= 0) return null
+    var sampleSize = 1
+    var w = opts.outWidth
+    var h = opts.outHeight
+    while (w / sampleSize > maxEdge || h / sampleSize > maxEdge) {
+        sampleSize *= 2
+    }
+    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+    val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts) ?: return null
+    var working: Bitmap = decoded
+    val longSide = maxOf(decoded.width, decoded.height)
+    if (longSide > maxEdge) {
+        val ratio = maxEdge.toFloat() / longSide.toFloat()
+        val targetW = (decoded.width * ratio).roundToInt().coerceAtLeast(1)
+        val targetH = (decoded.height * ratio).roundToInt().coerceAtLeast(1)
+        working = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+        if (working !== decoded) decoded.recycle()
+    }
+    val out = ByteArrayOutputStream()
+    var quality = 88
+    while (quality >= 50) {
+        out.reset()
+        working.compress(Bitmap.CompressFormat.JPEG, quality, out)
+        if (out.size() <= maxBytes) {
+            working.recycle()
+            return out.toByteArray()
+        }
+        quality -= 12
+    }
+    val finalBytes = out.toByteArray()
+    working.recycle()
+    return if (finalBytes.size <= maxBytes) finalBytes else null
+}
+
+private fun appendQueryToken(url: String, token: String): String {
+    if (token.isBlank()) return url
+    val parsed = Uri.parse(url)
+    if (!parsed.getQueryParameter("token").isNullOrBlank()) return url
+    return parsed.buildUpon().appendQueryParameter("token", token).build().toString()
+}
+
+private fun appendQueryTokenIfServerUrl(url: String, connection: ServerConnection?): String {
+    if (connection == null || connection.isDemo || connection.token.isBlank()) return url
+    val base = connection.baseUrl.trimEnd('/')
+    if (base.isBlank() || !url.startsWith(base, ignoreCase = true)) return url
+    return appendQueryToken(url, connection.token)
+}
+
+@Composable
+private fun ChatAttachmentImage(
+    attachmentPath: String,
+    threadId: String,
+    messageId: String?,
+    label: String?,
+    maxBubbleWidth: Dp,
+    placeholderBg: Color,
+    primaryText: Color,
+    secondaryText: Color,
+    borderColor: Color,
+    getCachedImageBitmap: (String) -> Bitmap?,
+    onLoadAttachmentBitmap: suspend (path: String, threadId: String?, messageId: String?) -> Result<Bitmap>,
+    onOpenPreview: () -> Unit,
+    onLongPress: (IntOffset) -> Unit
+) {
+    val shape = RoundedCornerShape(MausDimens.RadiusContainer)
+    val maxImgWidthDp = minOf(maxBubbleWidth.value, 244f)
+
+    if (attachmentPath.isBlank() && messageId.isNullOrBlank()) {
+        Row(
+            modifier = Modifier
+                .widthIn(min = 160.dp, max = maxImgWidthDp.dp)
+                .clip(shape)
+                .background(placeholderBg)
+                .border(0.75.dp, borderColor.copy(alpha = 0.55f), shape)
+                .fingerLongPressClickable(onClick = {}, onLongPress = onLongPress)
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Image,
+                contentDescription = label ?: "图片附件",
+                tint = secondaryText,
+                modifier = Modifier.size(22.dp)
+            )
+            Text(
+                text = label?.takeIf { it.isNotBlank() } ?: "图片附件",
+                color = primaryText,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        return
+    }
+
+    var reloadNonce by remember(attachmentPath, messageId) { mutableIntStateOf(0) }
+    var bitmap by remember(attachmentPath, messageId) {
+        mutableStateOf(getCachedImageBitmap(attachmentPath))
+    }
+    var isLoading by remember(attachmentPath, messageId) {
+        mutableStateOf(bitmap == null)
+    }
+    var errorText by remember(attachmentPath, messageId) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(attachmentPath, messageId, reloadNonce) {
+        if (bitmap == null) {
+            isLoading = true
+            errorText = null
+            val res = onLoadAttachmentBitmap(attachmentPath, threadId, messageId)
+            res.onSuccess { bmp ->
+                bitmap = bmp
+                isLoading = false
+                errorText = null
+            }.onFailure { err ->
+                isLoading = false
+                errorText = err.message ?: "图片加载失败"
+            }
+        }
+    }
+
+    val bmp = bitmap
+    val (boxWidthDp, boxHeightDp) = if (bmp != null) {
+        computeImageBubbleSizeDp(bmp.width, bmp.height, maxWidthDp = maxImgWidthDp)
+    } else {
+        minOf(maxImgWidthDp, 180f) to 135f
+    }
+
+    Box(
+        modifier = Modifier
+            .size(width = boxWidthDp.dp, height = boxHeightDp.dp)
+            .clip(shape)
+            .background(placeholderBg)
+            .border(0.5.dp, borderColor.copy(alpha = 0.45f), shape)
+            .fingerLongPressClickable(
+                onClick = {
+                    if (bmp != null) {
+                        onOpenPreview()
+                    } else if (!isLoading) {
+                        reloadNonce++
+                    }
+                },
+                onLongPress = onLongPress
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        if (bmp != null) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = label ?: "图片附件",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else if (isLoading) {
+            CircularProgressIndicator(
+                strokeWidth = 2.dp,
+                color = secondaryText,
+                modifier = Modifier.size(22.dp)
+            )
+        } else {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier.padding(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Image,
+                    contentDescription = null,
+                    tint = secondaryText,
+                    modifier = Modifier.size(24.dp)
+                )
+                Text(
+                    text = errorText ?: "图片加载失败",
+                    color = secondaryText,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "点此重试",
+                    color = secondaryText.copy(alpha = 0.8f),
+                    fontSize = 11.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FullScreenImageViewerDialog(
+    attachmentPath: String,
+    threadId: String,
+    messageId: String?,
+    title: String?,
+    getCachedImageBitmap: (String) -> Bitmap?,
+    onLoadAttachmentBitmap: suspend (path: String, threadId: String?, messageId: String?) -> Result<Bitmap>,
+    onDismiss: () -> Unit
+) {
+    var reloadNonce by remember(attachmentPath, messageId) { mutableIntStateOf(0) }
+    var bitmap by remember(attachmentPath, messageId) {
+        mutableStateOf(getCachedImageBitmap(attachmentPath))
+    }
+    var isLoading by remember(attachmentPath, messageId) { mutableStateOf(bitmap == null) }
+    var errorText by remember(attachmentPath, messageId) { mutableStateOf<String?>(null) }
+    var scale by remember(attachmentPath, messageId) { mutableFloatStateOf(1f) }
+    var offset by remember(attachmentPath, messageId) { mutableStateOf(Offset.Zero) }
+
+    LaunchedEffect(attachmentPath, messageId, reloadNonce) {
+        if (bitmap == null) {
+            isLoading = true
+            errorText = null
+            onLoadAttachmentBitmap(attachmentPath, threadId, messageId).onSuccess { bmp ->
+                bitmap = bmp
+                isLoading = false
+                errorText = null
+            }.onFailure { err ->
+                isLoading = false
+                errorText = err.message ?: "原图加载失败"
+            }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.94f))
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                        scale = nextScale
+                        offset = if (nextScale <= 1.01f) {
+                            Offset.Zero
+                        } else {
+                            val maxX = size.width * (nextScale - 1f) * 0.5f
+                            val maxY = size.height * (nextScale - 1f) * 0.5f
+                            Offset(
+                                x = (offset.x + pan.x).coerceIn(-maxX, maxX),
+                                y = (offset.y + pan.y).coerceIn(-maxY, maxY)
+                            )
+                        }
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onDoubleTap = {
+                            if (scale > 1.2f) {
+                                scale = 1f
+                                offset = Offset.Zero
+                            } else {
+                                scale = 2.5f
+                            }
+                        },
+                        onTap = {
+                            if (scale <= 1.05f && errorText == null) {
+                                onDismiss()
+                            }
+                        }
+                    )
+                }
+        ) {
+            bitmap?.let { bmp ->
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = title ?: "图片预览",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offset.x
+                            translationY = offset.y
+                        }
+                )
+            }
+
+            if (bitmap == null && isLoading) {
+                CircularProgressIndicator(
+                    strokeWidth = 2.4.dp,
+                    color = Color.White,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .align(Alignment.Center)
+                )
+            } else if (bitmap == null) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .clip(RoundedCornerShape(MausDimens.CardCorner))
+                        .background(Color(0xFF1F1F25))
+                        .clickable { reloadNonce++ }
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Text(
+                        text = "${errorText ?: "原图加载失败"}，点击重试",
+                        color = Color.White,
+                        fontSize = 13.5.sp
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                if (!title.isNullOrBlank()) {
+                    Text(
+                        text = title,
+                        color = Color.White.copy(alpha = 0.88f),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .clip(RoundedCornerShape(MausDimens.RadiusPill))
+                            .background(Color.Black.copy(alpha = 0.45f))
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                } else {
+                    Spacer(modifier = Modifier.width(1.dp))
+                }
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.16f))
+                        .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "关闭预览",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
     }
 }
 

@@ -47,6 +47,7 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grokmaus.android.data.WireAttachment
 
 sealed interface MdBlock {
     data class Heading(val level: Int, val text: String) : MdBlock
@@ -418,12 +419,109 @@ fun sanitizeMessageText(raw: String, replaceBr: Boolean = true): String {
     return cleaned
 }
 
+private val ATTACHED_TAG_LINE_REGEX = Regex(
+    "^\\s*<(attached-image|attached-file)\\b([^>]*)/>\\s*$",
+    setOf(RegexOption.IGNORE_CASE)
+)
+private val ATTACHED_TAG_INLINE_REGEX = Regex(
+    "<(attached-image|attached-file)\\b[^>]*/?>",
+    setOf(RegexOption.IGNORE_CASE)
+)
+private val XML_ATTR_REGEX = Regex("([a-zA-Z_:][a-zA-Z0-9_.:-]*)\\s*=\\s*\"([^\"]*)\"")
+
+data class ParsedTranscriptContent(
+    val displayText: String,
+    val attachments: List<WireAttachment>
+)
+
+private fun unescapeXmlAttribute(value: String): String {
+    return Regex("&(quot|lt|gt|amp);|&#(9|10|13);").replace(value) { m ->
+        when (m.groupValues[2]) {
+            "9" -> "\t"
+            "10" -> "\n"
+            "13" -> "\r"
+            else -> when (m.groupValues[1]) {
+                "quot" -> "\""
+                "lt" -> "<"
+                "gt" -> ">"
+                "amp" -> "&"
+                else -> m.value
+            }
+        }
+    }
+}
+
+/**
+ * Parses `<attached-image path="..." name="..." />` and `<attached-file ... />` tags outside
+ * fenced code blocks into structured [WireAttachment] entries and clean visible body text.
+ */
+fun extractTranscriptAttachments(rawText: String): ParsedTranscriptContent {
+    if (rawText.isBlank()) return ParsedTranscriptContent("", emptyList())
+    val normalized = rawText.replace("\r\n", "\n").replace('\r', '\n')
+    val lines = normalized.split("\n")
+    val keptLines = mutableListOf<String>()
+    val attachments = mutableListOf<WireAttachment>()
+    var fenceChar: Char? = null
+    var fenceLen = 0
+
+    for (line in lines) {
+        val trimmedStart = line.trimStart()
+        val indentLen = line.length - trimmedStart.length
+        if (indentLen <= 3 && (trimmedStart.startsWith("```") || trimmedStart.startsWith("~~~"))) {
+            val ch = trimmedStart[0]
+            var count = 0
+            while (count < trimmedStart.length && trimmedStart[count] == ch) count++
+            if (fenceChar == null) {
+                fenceChar = ch
+                fenceLen = count
+            } else if (ch == fenceChar && count >= fenceLen && trimmedStart.substring(count).isBlank()) {
+                fenceChar = null
+                fenceLen = 0
+            }
+            keptLines.add(line)
+            continue
+        }
+        if (fenceChar == null && indentLen <= 3) {
+            val tagMatch = ATTACHED_TAG_LINE_REGEX.matchEntire(line)
+            if (tagMatch != null) {
+                val tagName = tagMatch.groupValues[1].lowercase()
+                val attrsRaw = tagMatch.groupValues[2]
+                val attrs = HashMap<String, String>()
+                XML_ATTR_REGEX.findAll(attrsRaw).forEach { m ->
+                    attrs[m.groupValues[1].lowercase()] = unescapeXmlAttribute(m.groupValues[2])
+                }
+                val path = attrs["path"].orEmpty()
+                if (path.isNotBlank()) {
+                    val isImg = tagName == "attached-image"
+                    val name = attrs["name"]?.takeIf { it.isNotBlank() }
+                        ?: path.replace('\\', '/').substringAfterLast('/')
+                    attachments.add(
+                        WireAttachment(
+                            kind = if (isImg) "image" else "file",
+                            path = path,
+                            name = name
+                        )
+                    )
+                    continue
+                }
+            }
+        }
+        keptLines.add(line)
+    }
+
+    val cleanedText = keptLines.joinToString("\n").replace(Regex("\n{3,}"), "\n\n").trim()
+    return ParsedTranscriptContent(cleanedText, attachments)
+}
+
 /**
  * Strips Markdown markup and noisy symbols into clean single-line text for list previews & notifications.
  */
 fun stripMarkdownForPreview(raw: String): String {
     if (raw.isBlank()) return ""
-    var text = sanitizeMessageText(raw, replaceBr = true)
+    val withoutAttach = ATTACHED_TAG_INLINE_REGEX.replace(raw) { m ->
+        if (m.groupValues[1].equals("attached-image", ignoreCase = true)) "[图片]" else "[文件]"
+    }
+    var text = sanitizeMessageText(withoutAttach, replaceBr = true)
     text = Regex("```[a-zA-Z0-9_-]*").replace(text, " ")
     text = Regex("\\[([^\\]]+)\\]\\([^)]+\\)").replace(text, "$1")
     text = Regex("(?m)^\\s*(?:#{1,6}\\s+|>+\\s*|[-*+]\\s+|\\d+\\.\\s+)").replace(text, "")

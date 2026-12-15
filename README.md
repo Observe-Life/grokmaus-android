@@ -2,7 +2,7 @@
 
 **简体中文** | [English](README_EN.md)
 
-[![Version](https://img.shields.io/badge/version-v1.3.3-111111.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.3.5-111111.svg)](CHANGELOG.md)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-19B85B.svg)](#环境要求与构建)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21-7C5CE6.svg)](app/build.gradle.kts)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -64,7 +64,7 @@
 
 ## 快速上手与 OPPO (ColorOS) 保活设置
 
-1. **安装 APK**：按下方说明从源码构建，或在 [Releases](../../releases) 下载打包好的 `OpenMausBot-Android-Unofficial-v1.3.3-release.apk`。
+1. **安装 APK**：按下方说明从源码构建，或在 [Releases](../../releases) 下载打包好的 `OpenMausBot-Android-v1.3.5-release.apk`。
 2. **电脑端配对**：在电脑端 OpenMausBot 设置开启手机配对，支持局域网 IP、Tailscale 或自建 HTTPS 域名，打开 App 扫码或粘贴 `openmausbot://pair?...` / 网页配对链接。
 3. **免配对先行体验**：若暂无电脑环境，可在配对页底部直接进入 **Demo 模式**。
 4. **OPPO / 国行设备防杀后台建议**：
@@ -94,7 +94,7 @@
 .\gradlew.bat assembleRelease
 ```
 
-输出产物命名遵循：`app/build/outputs/apk/<buildType>/OpenMausBot-Android-Unofficial-v<versionName>-<buildType>.apk`。
+输出产物命名遵循：`app/build/outputs/apk/<buildType>/OpenMausBot-Android-v<versionName>-<buildType>.apk`。
 
 ---
 

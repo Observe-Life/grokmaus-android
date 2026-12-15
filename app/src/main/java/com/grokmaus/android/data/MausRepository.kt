@@ -1,7 +1,12 @@
 package com.grokmaus.android.data
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.net.Uri
 import android.os.Build
+import android.util.LruCache
 import com.grokmaus.android.notify.MausNotifier
 import com.grokmaus.android.service.MausKeepAliveService
 import com.grokmaus.android.ui.components.TimelineStep
@@ -25,6 +30,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.File
+import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -51,6 +58,7 @@ data class AppUiState(
     val preferComputerVoice: Boolean = true,
     val autoSpeakReplies: Boolean = false,
     val hapticsEnabled: Boolean = true,
+    val landscapeEnabled: Boolean = false,
     val chatFontScale: ChatFontScale = ChatFontScale.NORMAL,
     val notificationPrefs: NotificationPreferences = NotificationPreferences(),
     val isRefreshing: Boolean = false,
@@ -66,6 +74,14 @@ class MausRepository(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val oldestCursorByThread = ConcurrentHashMap<String, String>()
+    private val imageCacheDir: File by lazy {
+        File(context.cacheDir, "maus_img_cache").apply { mkdirs() }
+    }
+    private val imageMemoryCache = object : LruCache<String, Bitmap>(
+        ((Runtime.getRuntime().maxMemory() / 1024L) / 12L).toInt().coerceIn(8 * 1024, 24 * 1024)
+    ) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
 
     private val _state = MutableStateFlow(
         AppUiState(
@@ -76,6 +92,7 @@ class MausRepository(
             preferComputerVoice = store.isPreferComputerVoice(),
             autoSpeakReplies = store.isAutoSpeakReplies(),
             hapticsEnabled = store.isHapticsEnabled(),
+            landscapeEnabled = store.isLandscapeEnabled(),
             chatFontScale = store.getChatFontScale(),
             notificationPrefs = store.loadNotificationPrefs()
         )
@@ -93,12 +110,14 @@ class MausRepository(
         if (store.isDemoMode() || (active?.isDemo == true)) {
             enableDemoMode(persist = false)
         } else if (active != null) {
+            val savedFailed = store.loadFailedMessages()
             _state.update {
                 it.copy(
                     connections = connections,
                     activeConnection = active,
                     connectionState = ConnectionState.CONNECTING,
-                    statusMessage = "准备连接 ${active.name}"
+                    statusMessage = "准备连接 ${active.name}",
+                    messagesByThread = savedFailed
                 )
             }
             scope.launch { refreshFromServer() }
@@ -272,6 +291,14 @@ class MausRepository(
             val bots = payload.bots.orEmpty().filter { it.hidden != true }
             val groups = payload.groups.orEmpty()
             val mergedMessages = _state.value.messagesByThread.toMutableMap()
+            val storedFailed = store.loadFailedMessages()
+            storedFailed.forEach { (tid, failedList) ->
+                val cur = mergedMessages[tid].orEmpty()
+                val extras = failedList.filter { fl -> cur.none { it.id == fl.id } }
+                if (extras.isNotEmpty()) {
+                    mergedMessages[tid] = (cur + extras).sortedBy { it.at ?: 0L }
+                }
+            }
             val hasMoreMap = _state.value.hasMoreByThread.toMutableMap()
 
             fun mergeSnapshotThread(tId: String, embedded: List<WireMessage>, explicitHasMore: Boolean?) {
@@ -522,11 +549,14 @@ class MausRepository(
     }
 
     fun deleteFailedMessage(threadId: String, messageId: String) {
+        var nextMessages: Map<String, List<WireMessage>>? = null
         _state.update { current ->
             val list = current.messagesByThread[threadId].orEmpty().filterNot { it.id == messageId }
             val map = current.messagesByThread.toMutableMap().apply { put(threadId, list) }
+            nextMessages = map
             current.copy(messagesByThread = map)
         }
+        nextMessages?.let { store.saveFailedMessages(it) }
     }
 
     suspend fun sendMessage(
@@ -913,9 +943,143 @@ class MausRepository(
     suspend fun uploadImage(mime: String, bytes: ByteArray, fileName: String): Result<WireAttachment> {
         val conn = _state.value.activeConnection ?: return Result.failure(IllegalStateException("未连接"))
         if (conn.isDemo) {
-            return Result.success(WireAttachment(kind = "image", path = "demo/$fileName", mime = mime, name = fileName))
+            val att = WireAttachment(kind = "image", path = "demo/$fileName", mime = mime, name = fileName)
+            withContext(Dispatchers.IO) { cacheLocalImageBytes(att.path.orEmpty(), bytes) }
+            return Result.success(att)
         }
-        return api.uploadImage(conn, mime, bytes, fileName)
+        val res = api.uploadImage(conn, mime, bytes, fileName)
+        res.getOrNull()?.path?.takeIf { it.isNotBlank() }?.let { uploadedPath ->
+            withContext(Dispatchers.IO) { cacheLocalImageBytes(uploadedPath, bytes) }
+        }
+        return res
+    }
+
+    private fun imageCacheKey(connId: String?, pathOrUrl: String, threadId: String? = null, messageId: String? = null): String {
+        val norm = pathOrUrl.trim().replace('\\', '/')
+        val keyBody = when {
+            norm.isBlank() -> "msg:${threadId.orEmpty()}:${messageId.orEmpty()}"
+            norm.startsWith("content://", true) ||
+                norm.startsWith("file://", true) ||
+                norm.startsWith("http://", true) ||
+                norm.startsWith("https://", true) ||
+                norm.startsWith("/api/threads/", true) -> norm
+            else -> {
+                val baseName = norm.substringAfterLast('/')
+                if (baseName.isNotBlank()) "att:$baseName" else norm
+            }
+        }
+        return "${connId.orEmpty()}|$keyBody"
+    }
+
+    private fun diskCacheFile(cacheKey: String): File {
+        val digest = MessageDigest.getInstance("SHA-256").digest(cacheKey.toByteArray(Charsets.UTF_8))
+        val hex = digest.joinToString("") { "%02x".format(it) }
+        return File(imageCacheDir, "$hex.bin")
+    }
+
+    private fun decodeScaledBitmap(bytes: ByteArray, maxEdgePx: Int = 2048): Bitmap? {
+        if (bytes.isEmpty()) return null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching {
+                val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val w = info.size.width
+                    val h = info.size.height
+                    val longest = maxOf(w, h)
+                    if (longest > maxEdgePx && w > 0 && h > 0) {
+                        val ratio = maxEdgePx.toFloat() / longest.toFloat()
+                        decoder.setTargetSize(
+                            (w * ratio).toInt().coerceAtLeast(1),
+                            (h * ratio).toInt().coerceAtLeast(1)
+                        )
+                    }
+                }
+            }.getOrNull()?.let { return it }
+        }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / sample > maxEdgePx || bounds.outHeight / sample > maxEdgePx) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }
+
+    fun getCachedImageBitmap(pathOrUrl: String, threadId: String? = null, messageId: String? = null): Bitmap? {
+        if (pathOrUrl.isBlank() && messageId.isNullOrBlank()) return null
+        val key = imageCacheKey(_state.value.activeConnection?.id, pathOrUrl, threadId, messageId)
+        return imageMemoryCache.get(key)
+    }
+
+    fun cacheLocalImageBytes(pathOrUrl: String, bytes: ByteArray) {
+        if (pathOrUrl.isBlank() || bytes.isEmpty()) return
+        val key = imageCacheKey(_state.value.activeConnection?.id, pathOrUrl)
+        runCatching {
+            val file = diskCacheFile(key)
+            file.writeBytes(bytes)
+        }
+        decodeScaledBitmap(bytes)?.let { bmp ->
+            imageMemoryCache.put(key, bmp)
+        }
+    }
+
+    suspend fun loadAttachmentBitmap(
+        attachmentPath: String,
+        threadId: String? = null,
+        messageId: String? = null
+    ): Result<Bitmap> = withContext(Dispatchers.IO) {
+        val conn = _state.value.activeConnection
+        val key = imageCacheKey(conn?.id, attachmentPath, threadId, messageId)
+        imageMemoryCache.get(key)?.let { return@withContext Result.success(it) }
+
+        val diskFile = diskCacheFile(key)
+        if (diskFile.isFile && diskFile.length() > 0L) {
+            runCatching { diskFile.readBytes() }.getOrNull()?.let { cachedBytes ->
+                decodeScaledBitmap(cachedBytes)?.let { bmp ->
+                    imageMemoryCache.put(key, bmp)
+                    return@withContext Result.success(bmp)
+                }
+            }
+        }
+
+        if (attachmentPath.startsWith("content://", ignoreCase = true) ||
+            attachmentPath.startsWith("file://", ignoreCase = true)
+        ) {
+            val localBytes = runCatching {
+                context.contentResolver.openInputStream(Uri.parse(attachmentPath))?.use { it.readBytes() }
+            }.getOrNull()
+            if (localBytes != null && localBytes.isNotEmpty()) {
+                val bmp = decodeScaledBitmap(localBytes)
+                if (bmp != null) {
+                    runCatching { diskFile.writeBytes(localBytes) }
+                    imageMemoryCache.put(key, bmp)
+                    return@withContext Result.success(bmp)
+                }
+            }
+            return@withContext Result.failure(IllegalStateException("无法读取本地图片"))
+        }
+
+        if (conn == null) {
+            return@withContext Result.failure(IllegalStateException("未连接电脑端"))
+        }
+        if (conn.isDemo) {
+            return@withContext Result.failure(IllegalStateException("Demo 占位图片"))
+        }
+
+        val fetched = api.fetchAttachmentImageBytes(conn, attachmentPath, threadId, messageId)
+        fetched.fold(
+            onSuccess = { bytes ->
+                val bmp = decodeScaledBitmap(bytes)
+                    ?: return@withContext Result.failure(IllegalStateException("图片格式无法解码"))
+                runCatching { diskFile.writeBytes(bytes) }
+                imageMemoryCache.put(key, bmp)
+                Result.success(bmp)
+            },
+            onFailure = { Result.failure(it) }
+        )
     }
 
     suspend fun uploadFile(mime: String, bytes: ByteArray, fileName: String): Result<WireAttachment> {
@@ -924,6 +1088,14 @@ class MausRepository(
             return Result.success(WireAttachment(kind = "file", path = "demo/$fileName", mime = mime, name = fileName))
         }
         return api.uploadFile(conn, mime, bytes, fileName)
+    }
+
+    suspend fun uploadMediaFile(mime: String, file: File, fileName: String): Result<WireAttachment> {
+        val conn = _state.value.activeConnection ?: return Result.failure(IllegalStateException("未连接"))
+        if (conn.isDemo) {
+            return Result.success(WireAttachment(kind = "file", path = "demo/$fileName", mime = mime, name = fileName))
+        }
+        return api.uploadFileFromFile(conn, mime, file, fileName)
     }
 
     fun setHideToolLogs(hide: Boolean) {
@@ -951,6 +1123,11 @@ class MausRepository(
         _state.update { it.copy(hapticsEnabled = enabled) }
     }
 
+    fun setLandscapeEnabled(enabled: Boolean) {
+        store.setLandscapeEnabled(enabled)
+        _state.update { it.copy(landscapeEnabled = enabled) }
+    }
+
     fun setChatFontScale(scale: ChatFontScale) {
         store.setChatFontScale(scale)
         _state.update { it.copy(chatFontScale = scale) }
@@ -975,6 +1152,7 @@ class MausRepository(
     }
 
     suspend fun clearAppCache(): Long = withContext(Dispatchers.IO) {
+        imageMemoryCache.evictAll()
         val before = computeAppCacheBytes()
         runCatching { context.cacheDir.listFiles()?.forEach { it.deleteRecursively() } }
         runCatching { context.externalCacheDir?.listFiles()?.forEach { it.deleteRecursively() } }
@@ -1594,13 +1772,16 @@ class MausRepository(
     }
 
     private fun markLocalMessageFailed(threadId: String, localId: String) {
+        var nextMessages: Map<String, List<WireMessage>>? = null
         _state.update { current ->
             val list = current.messagesByThread[threadId].orEmpty().map {
                 if (it.id == localId) it.copy(localPending = false, localFailed = true) else it
             }
             val map = current.messagesByThread.toMutableMap().apply { put(threadId, list) }
+            nextMessages = map
             current.copy(messagesByThread = map)
         }
+        nextMessages?.let { store.saveFailedMessages(it) }
     }
 
     private fun setBotBusyLocal(botId: String, busy: Boolean) {
@@ -1808,24 +1989,24 @@ class MausRepository(
                     base.add(msg)
                 }
             }
-            // Preserve recent optimistic localPending messages not yet reflected by server
-            val pendingLocals = existing.filter { old ->
-                old.localPending && (nowMs - (old.at ?: nowMs)) <= 60_000L
+            // Preserve failed messages (regardless of age) and recent optimistic localPending messages
+            val preservedLocals = existing.filter { old ->
+                old.localFailed || (old.localPending && (nowMs - (old.at ?: nowMs)) <= 60_000L)
             }
             var result: List<WireMessage> = base.sortedBy { it.at ?: 0L }
-            pendingLocals.forEach { pending ->
+            preservedLocals.forEach { localMsg ->
                 val alreadyOnServer = result.any { srv ->
-                    (pending.id.isNotBlank() && srv.id == pending.id) ||
-                        (!pending.sendId.isNullOrBlank() && srv.sendId == pending.sendId) ||
-                        (!pending.clientId.isNullOrBlank() && srv.clientId == pending.clientId) ||
+                    (localMsg.id.isNotBlank() && srv.id == localMsg.id) ||
+                        (!localMsg.sendId.isNullOrBlank() && srv.sendId == localMsg.sendId) ||
+                        (!localMsg.clientId.isNullOrBlank() && srv.clientId == localMsg.clientId) ||
                         (
                             srv.role == "user" &&
-                                srv.text.orEmpty().trim() == pending.text.orEmpty().trim() &&
-                                kotlin.math.abs((srv.at ?: 0L) - (pending.at ?: 0L)) <= 15_000L
+                                srv.text.orEmpty().trim() == localMsg.text.orEmpty().trim() &&
+                                kotlin.math.abs((srv.at ?: 0L) - (localMsg.at ?: 0L)) <= 15_000L
                             )
                 }
                 if (!alreadyOnServer) {
-                    result = (result + pending).sortedBy { it.at ?: 0L }
+                    result = (result + localMsg).sortedBy { it.at ?: 0L }
                 }
             }
             return result

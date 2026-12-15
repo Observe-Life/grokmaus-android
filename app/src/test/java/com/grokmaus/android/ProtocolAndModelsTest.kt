@@ -15,10 +15,12 @@ import com.grokmaus.android.data.SearchResponse
 import com.grokmaus.android.data.ServerConnection
 import com.grokmaus.android.data.ServerEventFrame
 import com.grokmaus.android.data.VoiceOption
+import com.grokmaus.android.data.WireAttachment
 import com.grokmaus.android.data.WireBot
 import com.grokmaus.android.data.WireMessage
 import com.grokmaus.android.data.WireTool
 import com.grokmaus.android.data.orderModelsWithSelectedFirst
+import com.grokmaus.android.ui.screens.computeImageBubbleSizeDp
 import com.grokmaus.android.ui.components.AnchorHorizontalAlign
 import com.grokmaus.android.ui.components.ChatFeedItem
 import com.grokmaus.android.ui.components.MascotAnimState
@@ -31,6 +33,7 @@ import com.grokmaus.android.ui.components.buildOfficialFaceGeometry
 import com.grokmaus.android.ui.components.computeAnchoredDropPlacement
 import com.grokmaus.android.ui.components.computeFingerPopupPlacement
 import com.grokmaus.android.ui.components.extractDigestToolSummary
+import com.grokmaus.android.ui.components.extractTranscriptAttachments
 import com.grokmaus.android.ui.components.parseMarkdownBlocks
 import com.grokmaus.android.ui.components.resolveMascotAnimState
 import com.grokmaus.android.ui.components.resolveMascotShape
@@ -836,5 +839,114 @@ class ProtocolAndModelsTest {
         )!!
         assertEquals(2, steps.size)
         assertTrue(steps.all { it.status == TimelineStepStatus.DONE })
+    }
+
+    @Test
+    fun composeAndExtractAttachments_roundTripsImagesAndVideosCleanly() {
+        val attachments = listOf(
+            WireAttachment(kind = "image", path = "/api/attachments/pic-1.jpg", mime = "image/jpeg", name = "photo & \"1\".jpg"),
+            WireAttachment(kind = "file", path = "/api/attachments/clip-1.mp4", mime = "video/mp4", name = "demo.mp4")
+        )
+        // Attachment-only message still produces valid non-empty upstream tag text
+        val composedOnly = MausApiClient.composeMessageWithAttachments("", attachments)
+        assertTrue(composedOnly.contains("<attached-image path=\"/api/attachments/pic-1.jpg\" name=\"photo &amp; &quot;1&quot;.jpg\" />"))
+        assertTrue(composedOnly.contains("<attached-file path=\"/api/attachments/clip-1.mp4\" name=\"demo.mp4\" />"))
+
+        val composedMixed = MausApiClient.composeMessageWithAttachments("请看下这个视频和截图", attachments)
+        val parsed = extractTranscriptAttachments(composedMixed)
+        assertEquals("请看下这个视频和截图", parsed.displayText)
+        assertEquals(2, parsed.attachments.size)
+        assertEquals("image", parsed.attachments[0].kind)
+        assertEquals("/api/attachments/pic-1.jpg", parsed.attachments[0].path)
+        assertEquals("photo & \"1\".jpg", parsed.attachments[0].name)
+        assertEquals("file", parsed.attachments[1].kind)
+        assertEquals("/api/attachments/clip-1.mp4", parsed.attachments[1].path)
+        assertEquals("demo.mp4", parsed.attachments[1].name)
+
+        // List/notification preview replaces raw tags cleanly
+        assertEquals("请看下这个视频和截图 [图片] [文件]", stripMarkdownForPreview(composedMixed))
+    }
+
+    @Test
+    fun mergeServerMessageList_preservesFailedMessagesAcrossRefresh() {
+        val failedOlder = WireMessage(
+            id = "local_s1",
+            role = "user",
+            kind = "text",
+            text = "未发送成功的消息",
+            at = 1_000L,
+            sendId = "s1",
+            localFailed = true
+        )
+        val serverList = listOf(
+            WireMessage(id = "srv_1", role = "bot", kind = "text", text = "早安", at = 900L)
+        )
+        // Even well past 60s, failed messages remain visible after server refresh
+        val afterRefresh = MausRepository.mergeServerMessageList(
+            existing = listOf(failedOlder),
+            fetched = serverList,
+            keepOlderExisting = false,
+            nowMs = 500_000L
+        )
+        assertEquals(2, afterRefresh.size)
+        assertTrue(afterRefresh.any { it.id == "local_s1" && it.localFailed })
+
+        // Once retried and confirmed by server with matching sendId, localFailed copy is replaced
+        val serverAck = listOf(
+            WireMessage(id = "srv_1", role = "bot", kind = "text", text = "早安", at = 900L),
+            WireMessage(id = "srv_2", role = "user", kind = "text", text = "未发送成功的消息", at = 1_000L, sendId = "s1")
+        )
+        val afterAck = MausRepository.mergeServerMessageList(
+            existing = afterRefresh,
+            fetched = serverAck,
+            keepOlderExisting = false,
+            nowMs = 500_000L
+        )
+        assertEquals(2, afterAck.size)
+        assertFalse(afterAck.any { it.localFailed })
+        assertTrue(afterAck.any { it.id == "srv_2" })
+    }
+
+    @Test
+    fun searchToChatForward_handlesInChatBackVsResultJump() {
+        // Returning from in-chat Search back to the same Chat without selecting a hit must animate backward
+        assertFalse(isSearchToChatForward(initialBotId = "bot_1", targetBotId = "bot_1", focusMessageId = null))
+
+        // Jumping to a matched message inside the same Chat animates forward
+        assertTrue(isSearchToChatForward(initialBotId = "bot_1", targetBotId = "bot_1", focusMessageId = "msg_42"))
+
+        // Opening another Bot from global/in-chat Search or opening from Home Search animates forward
+        assertTrue(isSearchToChatForward(initialBotId = "bot_1", targetBotId = "bot_2", focusMessageId = null))
+        assertTrue(isSearchToChatForward(initialBotId = null, targetBotId = "bot_1", focusMessageId = null))
+    }
+
+    @Test
+    fun computeImageBubbleSizeDp_adaptsToLandscapePortraitSquareAndExtremes() {
+        val maxW = 244f
+
+        // 16:9 landscape -> wide bubble (width > height)
+        val (lw, lh) = computeImageBubbleSizeDp(1920, 1080, maxWidthDp = maxW)
+        assertEquals(maxW, lw, 0.01f)
+        assertTrue(lw > lh)
+        assertEquals(maxW / (16f / 9f), lh, 0.5f)
+
+        // 9:19.5 portrait -> tall bubble (height > width)
+        val (pw, ph) = computeImageBubbleSizeDp(1080, 2340, maxWidthDp = maxW)
+        assertTrue(ph > pw)
+        assertEquals(300f, ph, 0.5f)
+        assertEquals(300f * (1080f / 2340f), pw, 0.5f)
+
+        // 1:1 square -> equal width and height
+        val (sw, sh) = computeImageBubbleSizeDp(1000, 1000, maxWidthDp = maxW)
+        assertEquals(sw, sh, 0.01f)
+
+        // Extreme ratios stay clamped within bounds
+        val (ewWide, ehWide) = computeImageBubbleSizeDp(5000, 500, maxWidthDp = maxW)
+        assertEquals(maxW, ewWide, 0.01f)
+        assertTrue(ehWide >= 96f && ehWide <= 300f)
+
+        val (ewTall, ehTall) = computeImageBubbleSizeDp(200, 2000, maxWidthDp = maxW)
+        assertTrue(ewTall >= 108f && ewTall <= maxW)
+        assertEquals(300f, ehTall, 0.5f)
     }
 }

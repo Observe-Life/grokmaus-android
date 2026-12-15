@@ -13,8 +13,8 @@ android {
         applicationId = "com.grokmaus.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "1.3.3"
+        versionCode = 16
+        versionName = "1.3.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -27,7 +27,7 @@ android {
         val verName = versionName
         outputs.all {
             val out = this as com.android.build.gradle.internal.api.BaseVariantOutputImpl
-            out.outputFileName = "OpenMausBot-Android-Unofficial-v${verName}-${variantName}.apk"
+            out.outputFileName = "OpenMausBot-Android-v${verName}-${variantName}.apk"
         }
     }
 

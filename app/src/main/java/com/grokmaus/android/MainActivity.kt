@@ -2,11 +2,13 @@ package com.grokmaus.android
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -81,16 +83,31 @@ private sealed interface AppRoute {
     data class Chat(
         val botId: String,
         val threadId: String? = null,
-        val focusMessageId: String? = null
+        val focusMessageId: String? = null,
+        val returnToTaskCenter: Boolean = false
     ) : AppRoute
-    data class BotSettings(val botId: String, val fromChat: Boolean = true) : AppRoute
+    data class BotSettings(
+        val botId: String,
+        val fromChat: Boolean = true,
+        val returnToTaskCenter: Boolean = false
+    ) : AppRoute
     data class Pairing(val initialLink: String? = null, val fromSettings: Boolean = false) : AppRoute
     data object Settings : AppRoute
     data class Diagnostics(val fromHome: Boolean = false) : AppRoute
     data object TaskCenter : AppRoute
     data class Routines(val fromTaskCenter: Boolean = true) : AppRoute
-    data class Search(val initialThreadId: String? = null, val initialBotId: String? = null) : AppRoute
+    data class Search(
+        val initialThreadId: String? = null,
+        val initialBotId: String? = null,
+        val returnToTaskCenter: Boolean = false
+    ) : AppRoute
 }
+
+internal fun isSearchToChatForward(
+    initialBotId: String?,
+    targetBotId: String,
+    focusMessageId: String?
+): Boolean = initialBotId.isNullOrBlank() || focusMessageId != null || targetBotId != initialBotId
 
 private data class SharedPayload(
     val text: String? = null,
@@ -111,7 +128,21 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            ),
+            navigationBarStyle = SystemBarStyle.auto(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            )
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            @Suppress("DEPRECATION")
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
         consumeIntent(intent)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -128,6 +159,14 @@ class MainActivity : ComponentActivity() {
         setContent {
             val uiState by repo.state.collectAsStateWithLifecycle()
             val scope = rememberCoroutineScope()
+
+            LaunchedEffect(uiState.landscapeEnabled) {
+                requestedOrientation = if (uiState.landscapeEnabled) {
+                    ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+                } else {
+                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                }
+            }
 
             var route by remember {
                 val initial = when {
@@ -175,10 +214,14 @@ class MainActivity : ComponentActivity() {
                 when (val cur = route) {
                     is AppRoute.Chat -> {
                         voiceManager.stopSpeaking()
-                        route = AppRoute.Home
+                        route = if (cur.returnToTaskCenter) AppRoute.TaskCenter else AppRoute.Home
                     }
                     is AppRoute.BotSettings -> {
-                        route = if (cur.fromChat) AppRoute.Chat(cur.botId) else AppRoute.Home
+                        route = if (cur.fromChat) {
+                            AppRoute.Chat(cur.botId, returnToTaskCenter = cur.returnToTaskCenter)
+                        } else {
+                            AppRoute.Home
+                        }
                     }
                     is AppRoute.Settings -> {
                         route = if (uiState.activeConnection == null && uiState.bots.isEmpty()) {
@@ -198,7 +241,11 @@ class MainActivity : ComponentActivity() {
                     }
                     is AppRoute.Search -> {
                         route = if (!cur.initialBotId.isNullOrBlank()) {
-                            AppRoute.Chat(cur.initialBotId, cur.initialThreadId)
+                            AppRoute.Chat(
+                                cur.initialBotId,
+                                cur.initialThreadId,
+                                returnToTaskCenter = cur.returnToTaskCenter
+                            )
                         } else {
                             AppRoute.Home
                         }
@@ -255,11 +302,14 @@ class MainActivity : ComponentActivity() {
                                 val ease = MausMotion.PageTransitionEasing
                                 val enterSpec = tween<IntOffset>(MausMotion.PageEnterDurationMs, easing = ease)
                                 val exitSpec = tween<IntOffset>(MausMotion.PageExitDurationMs, easing = ease)
-                                val forward = (initialState is AppRoute.Home && targetState !is AppRoute.Home) ||
-                                    (initialState is AppRoute.Chat && (targetState is AppRoute.BotSettings || targetState is AppRoute.Search)) ||
-                                    (initialState is AppRoute.Settings && (targetState is AppRoute.Pairing || targetState is AppRoute.Diagnostics)) ||
-                                    (initialState is AppRoute.TaskCenter && (targetState is AppRoute.Routines || targetState is AppRoute.Chat)) ||
-                                    (initialState is AppRoute.Search && targetState is AppRoute.Chat)
+                                val fromRoute = initialState
+                                val toRoute = targetState
+                                val forward = (fromRoute is AppRoute.Home && toRoute !is AppRoute.Home) ||
+                                    (fromRoute is AppRoute.Chat && (toRoute is AppRoute.BotSettings || toRoute is AppRoute.Search)) ||
+                                    (fromRoute is AppRoute.Settings && (toRoute is AppRoute.Pairing || toRoute is AppRoute.Diagnostics)) ||
+                                    (fromRoute is AppRoute.TaskCenter && (toRoute is AppRoute.Routines || toRoute is AppRoute.Chat)) ||
+                                    (fromRoute is AppRoute.Search && toRoute is AppRoute.Chat &&
+                                        isSearchToChatForward(fromRoute.initialBotId, toRoute.botId, toRoute.focusMessageId))
                                 if (forward) {
                                     ContentTransform(
                                         targetContentEnter = slideInHorizontally(enterSpec) { fullWidth -> fullWidth },
@@ -344,9 +394,13 @@ class MainActivity : ComponentActivity() {
                                             uiState = uiState,
                                             voiceManager = voiceManager,
                                             buildAttachmentUrl = { path -> repo.buildAttachmentUrl(path) },
+                                            getCachedImageBitmap = { path -> repo.getCachedImageBitmap(path, activeTid, null) },
+                                            onLoadAttachmentBitmap = { path, tid, msgId ->
+                                                repo.loadAttachmentBitmap(path, tid ?: activeTid, msgId)
+                                            },
                                             onBack = {
                                                 voiceManager.stopSpeaking()
-                                                route = AppRoute.Home
+                                                route = if (cur.returnToTaskCenter) AppRoute.TaskCenter else AppRoute.Home
                                             },
                                             onSelectThread = { nextTid ->
                                                 repo.selectBotThread(bot.id, nextTid)
@@ -381,6 +435,9 @@ class MainActivity : ComponentActivity() {
                                             },
                                             onUploadFile = { mime, bytes, name ->
                                                 repo.uploadFile(mime, bytes, name)
+                                            },
+                                            onUploadMediaFile = { mime, file, name ->
+                                                repo.uploadMediaFile(mime, file, name)
                                             },
                                             onApproveCard = { msg, allow, always ->
                                                 repo.respondApproval(
@@ -417,10 +474,18 @@ class MainActivity : ComponentActivity() {
                                                 repo.setAutoSpeakReplies(!uiState.autoSpeakReplies)
                                             },
                                             onOpenBotSettings = {
-                                                route = AppRoute.BotSettings(bot.id, fromChat = true)
+                                                route = AppRoute.BotSettings(
+                                                    bot.id,
+                                                    fromChat = true,
+                                                    returnToTaskCenter = cur.returnToTaskCenter
+                                                )
                                             },
                                             onOpenThreadSearch = {
-                                                route = AppRoute.Search(initialThreadId = activeTid, initialBotId = bot.id)
+                                                route = AppRoute.Search(
+                                                    initialThreadId = activeTid,
+                                                    initialBotId = bot.id,
+                                                    returnToTaskCenter = cur.returnToTaskCenter
+                                                )
                                             },
                                             onReconnect = {
                                                 repo.forceReconnect()
@@ -444,7 +509,11 @@ class MainActivity : ComponentActivity() {
                                             bot = bot,
                                             uiState = uiState,
                                             onBack = {
-                                                route = if (cur.fromChat) AppRoute.Chat(cur.botId) else AppRoute.Home
+                                                route = if (cur.fromChat) {
+                                                    AppRoute.Chat(cur.botId, returnToTaskCenter = cur.returnToTaskCenter)
+                                                } else {
+                                                    AppRoute.Home
+                                                }
                                             },
                                             onFetchVoices = { repo.fetchAvailableVoices() },
                                             onSaveProfile = { n, t, d, s, notif, speak, v ->
@@ -535,6 +604,9 @@ class MainActivity : ComponentActivity() {
                                         onToggleHaptics = { enabled ->
                                             repo.setHapticsEnabled(enabled)
                                         },
+                                        onToggleLandscape = { enabled ->
+                                            repo.setLandscapeEnabled(enabled)
+                                        },
                                         onMeasureCache = {
                                             repo.computeAppCacheBytes()
                                         },
@@ -581,7 +653,7 @@ class MainActivity : ComponentActivity() {
                                             if (botId.isNotBlank()) {
                                                 repo.selectBotThread(botId, threadId)
                                                 scope.launch { repo.loadThreadHistory(threadId) }
-                                                route = AppRoute.Chat(botId, threadId, focusId)
+                                                route = AppRoute.Chat(botId, threadId, focusId, returnToTaskCenter = true)
                                             }
                                         },
                                         onApprove = { item, allow, always ->
@@ -631,7 +703,11 @@ class MainActivity : ComponentActivity() {
                                         initialThreadId = cur.initialThreadId,
                                         onBack = {
                                             route = if (!cur.initialBotId.isNullOrBlank()) {
-                                                AppRoute.Chat(cur.initialBotId, cur.initialThreadId)
+                                                AppRoute.Chat(
+                                                    cur.initialBotId,
+                                                    cur.initialThreadId,
+                                                    returnToTaskCenter = cur.returnToTaskCenter
+                                                )
                                             } else {
                                                 AppRoute.Home
                                             }
@@ -642,7 +718,11 @@ class MainActivity : ComponentActivity() {
                                         onOpenBot = { bot ->
                                             val tid = uiState.activeThreadByBot[bot.id] ?: bot.effectiveThreadId()
                                             scope.launch { repo.loadThreadHistory(tid) }
-                                            route = AppRoute.Chat(bot.id, tid)
+                                            route = AppRoute.Chat(
+                                                bot.id,
+                                                tid,
+                                                returnToTaskCenter = cur.returnToTaskCenter
+                                            )
                                         },
                                         onOpenHit = { hitBotId, tid, messageId ->
                                             val resolvedBotId = hitBotId?.takeIf { it.isNotBlank() }
@@ -653,7 +733,12 @@ class MainActivity : ComponentActivity() {
                                             if (resolvedBotId != null) {
                                                 repo.selectBotThread(resolvedBotId, tid)
                                                 scope.launch { repo.loadThreadAround(tid, messageId) }
-                                                route = AppRoute.Chat(resolvedBotId, tid, messageId)
+                                                route = AppRoute.Chat(
+                                                    resolvedBotId,
+                                                    tid,
+                                                    messageId,
+                                                    returnToTaskCenter = cur.returnToTaskCenter
+                                                )
                                             } else {
                                                 Toast.makeText(this@MainActivity, "未找到对应会话", Toast.LENGTH_SHORT).show()
                                             }

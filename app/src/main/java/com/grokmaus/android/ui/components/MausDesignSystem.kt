@@ -121,14 +121,15 @@ fun MausSectionTitle(
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         fontSize = 12.5.sp,
         fontWeight = FontWeight.Medium,
-        modifier = modifier.padding(start = 6.dp, bottom = 8.dp)
+        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+        modifier = modifier.padding(start = 16.dp, bottom = 8.dp)
     )
 }
 
 @Composable
 fun MausSectionCard(
     modifier: Modifier = Modifier,
-    contentPadding: PaddingValues = PaddingValues(14.dp),
+    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
     verticalSpacing: Dp = 10.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
@@ -214,7 +215,7 @@ fun MausSettingSwitchRow(
                 performMausHaptic(view, hapticsEnabled, heavy = false)
                 onCheckedChange(!checked)
             }
-            .padding(horizontal = 4.dp, vertical = 4.dp),
+            .padding(vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -264,7 +265,7 @@ fun MausSettingNavRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(MausDimens.RadiusItem))
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 7.dp),
+            .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (leadingIcon != null) {

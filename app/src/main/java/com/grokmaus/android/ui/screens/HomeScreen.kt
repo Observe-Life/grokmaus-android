@@ -7,7 +7,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -197,23 +196,30 @@ fun HomeScreen(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
                                 .offset(x = 2.dp, y = (-2).dp)
-                                .height(17.dp)
-                                .defaultMinSize(minWidth = 17.dp)
                                 .clip(CircleShape)
-                                .background(primaryText)
-                                .border(1.5.dp, surfaceColor, CircleShape)
-                                .padding(horizontal = 4.dp),
+                                .background(surfaceColor)
+                                .padding(1.5.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = if (taskBadgeCount > 9) "9+" else taskBadgeCount.toString(),
-                                color = surfaceColor,
-                                fontSize = 9.5.sp,
-                                lineHeight = 9.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center,
-                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .height(16.dp)
+                                    .defaultMinSize(minWidth = 16.dp)
+                                    .clip(CircleShape)
+                                    .background(primaryText)
+                                    .padding(horizontal = 4.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (taskBadgeCount > 9) "9+" else taskBadgeCount.toString(),
+                                    color = surfaceColor,
+                                    fontSize = 9.5.sp,
+                                    lineHeight = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center,
+                                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                )
+                            }
                         }
                     }
                 }

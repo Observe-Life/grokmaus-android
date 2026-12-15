@@ -76,6 +76,7 @@ import com.grokmaus.android.ui.components.MausSettingSubPanel
 import com.grokmaus.android.ui.components.MausSettingSubRow
 import com.grokmaus.android.ui.components.MausSettingSwitchRow
 import com.grokmaus.android.ui.components.MausTopBar
+import com.grokmaus.android.ui.components.pressScaleClickable
 import com.grokmaus.android.ui.theme.MausColors
 import com.grokmaus.android.ui.theme.MausDimens
 import kotlinx.coroutines.launch
@@ -95,6 +96,7 @@ fun SettingsScreen(
     onTogglePreferComputerVoice: (Boolean) -> Unit,
     onToggleAutoSpeakReplies: (Boolean) -> Unit,
     onToggleHaptics: (Boolean) -> Unit,
+    onToggleLandscape: (Boolean) -> Unit,
     onMeasureCache: suspend () -> Long,
     onClearCache: suspend () -> Long,
     onOpenDiagnostics: () -> Unit
@@ -171,8 +173,8 @@ fun SettingsScreen(
         ) {
             Spacer(modifier = Modifier.height(6.dp))
 
-        // 1. 电脑与连接：当前电脑、切换或配对、重连、后台保活
-        MausSectionTitle("电脑与连接")
+        // 1. 当前连接主卡片（独立状态头部 + 双操作按钮 + 可展开设备列表，下方所有列表均以 16dp 基准线严格对齐）
+        MausSectionTitle("当前连接")
         MausSectionCard {
             val active = uiState.activeConnection
             val statusDotColor = when (uiState.connectionState) {
@@ -189,33 +191,117 @@ fun SettingsScreen(
                 ConnectionState.DISCONNECTED -> "离线"
             }
 
-            // 当前电脑（直接复用一级设置行，右侧状态文案与重连/版本等完全对齐）
-            MausSettingNavRow(
-                title = "当前电脑",
-                subtitle = if (active == null) {
-                    "尚未连接电脑端，点此配对"
-                } else {
-                    "${active.name} · ${if (active.isDemo) "本地模拟环境" else active.baseUrl}"
-                },
-                value = statusLabel,
-                valueColor = statusDotColor,
-                showChevron = false,
-                onClick = {
-                    if (active == null) onAddPairing() else showConnectionsPanel = !showConnectionsPanel
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = active?.name ?: "尚未连接电脑端",
+                        color = primaryText,
+                        fontSize = 16.sp,
+                        lineHeight = 22.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = when {
+                            active == null -> "配对电脑端 OpenMausBot 后即可同步会话"
+                            active.isDemo -> "本地模拟环境 · 免后端预览模式"
+                            else -> active.baseUrl
+                        },
+                        color = secondaryText,
+                        fontSize = 12.sp,
+                        lineHeight = 16.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                    )
                 }
-            )
+                Spacer(modifier = Modifier.width(10.dp))
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(MausDimens.RadiusPill))
+                        .background(statusDotColor.copy(alpha = 0.13f))
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(statusDotColor)
+                    )
+                    Text(
+                        text = statusLabel,
+                        color = statusDotColor,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                    )
+                }
+            }
 
-            // 切换或配对
-            MausSettingNavRow(
-                title = "切换或配对电脑",
-                subtitle = if (uiState.connections.isEmpty()) "扫码或输入配对码连接电脑端" else "已保存 ${uiState.connections.size} 台设备",
-                value = when {
-                    showConnectionsPanel -> "收起"
-                    uiState.connections.isEmpty() -> "去配对"
-                    else -> "管理"
-                },
-                onClick = { showConnectionsPanel = !showConnectionsPanel }
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(MausDimens.RadiusPill))
+                        .background(cardElevatedColor)
+                        .pressScaleClickable {
+                            if (uiState.connections.isEmpty()) onAddPairing() else showConnectionsPanel = !showConnectionsPanel
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = when {
+                            uiState.connections.isEmpty() -> "配对电脑"
+                            showConnectionsPanel -> "收起设备"
+                            else -> "切换 / 配对 (${uiState.connections.size})"
+                        },
+                        color = primaryText,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(MausDimens.RadiusPill))
+                        .background(cardElevatedColor)
+                        .pressScaleClickable(enabled = !isReconnecting && active != null) {
+                            isReconnecting = true
+                            scope.launch {
+                                val res = onReconnect()
+                                isReconnecting = false
+                                res.onSuccess {
+                                    Toast.makeText(context, "已重新连接并同步", Toast.LENGTH_SHORT).show()
+                                }.onFailure {
+                                    Toast.makeText(context, "重连失败：${it.message}", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (isReconnecting) "连接中..." else "重新连接",
+                        color = if (active == null) secondaryText else primaryText,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                    )
+                }
+            }
 
             AnimatedVisibility(visible = showConnectionsPanel) {
                 MausSettingSubPanel {
@@ -285,28 +371,13 @@ fun SettingsScreen(
                     )
                 }
             }
+        }
 
-            // 重连
-            MausSettingNavRow(
-                title = "重新连接电脑",
-                subtitle = uiState.statusMessage,
-                value = if (isReconnecting) "连接中..." else "立即重连",
-                showChevron = false,
-                onClick = {
-                    if (isReconnecting) return@MausSettingNavRow
-                    isReconnecting = true
-                    scope.launch {
-                        val res = onReconnect()
-                        isReconnecting = false
-                        res.onSuccess {
-                            Toast.makeText(context, "已重新连接并同步", Toast.LENGTH_SHORT).show()
-                        }.onFailure {
-                            Toast.makeText(context, "重连失败：${it.message}", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                }
-            )
+        Spacer(modifier = Modifier.height(MausDimens.SectionSpacing))
 
+        // 2. 后台保活
+        MausSectionTitle("后台保活")
+        MausSectionCard {
             // 后台保活
             MausSettingSwitchRow(
                 title = "后台长连接保活",
@@ -442,7 +513,7 @@ fun SettingsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                    .padding(vertical = 4.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -477,6 +548,13 @@ fun SettingsScreen(
                 subtitle = "长按菜单与关键点击时提供轻微震动",
                 checked = uiState.hapticsEnabled,
                 onCheckedChange = onToggleHaptics
+            )
+
+            MausSettingSwitchRow(
+                title = "允许横屏显示",
+                subtitle = "开启后跟随手机方向自动切换横竖屏",
+                checked = uiState.landscapeEnabled,
+                onCheckedChange = onToggleLandscape
             )
 
             MausSettingSwitchRow(
