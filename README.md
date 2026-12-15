@@ -1,14 +1,15 @@
-# GrokMausBot Android
+# OpenMausBot Android（非官方适配版）
 
 **简体中文** | [English](README_EN.md)
 
-[![Version](https://img.shields.io/badge/version-v1.2.6-111111.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.2.7-111111.svg)](CHANGELOG.md)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-19B85B.svg)](#环境要求与构建)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21-7C5CE6.svg)](app/build.gradle.kts)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-[OpenMausBot (MausBot)](https://github.com/milind-soni/OpenMausBot) 的非官方原生 Android 第三方客户端（Kotlin + Jetpack Compose）。  
-采用极简 Grok Bot 风格聊天界面，直接对接电脑端 `companion` HTTP + SSE 协议，支持低功耗空闲长连接保活、通知栏直接审批/回复、3D 指针小怪兽动态表情、Markdown 表格与代码块渲染及语音输入/朗读。
+本项目是 [OpenMausBot (MausBot)](https://github.com/milind-soni/OpenMausBot) 的安卓手机版，由社区独立维护，与上游团队无隶属关系。感谢 OpenMausBot 作者及贡献者的开源工作。
+
+与电脑端配对后，你可以在手机上查看对话，直接从通知栏回复消息或审批请求。没有电脑时，也可以先进入离线 Demo 模式体验。
 
 ---
 
@@ -57,7 +58,7 @@
 
 ## 快速上手与 OPPO (ColorOS) 保活设置
 
-1. **安装或构建 APK**：在 [Releases](../../releases) 下载打包好的 APK，或参考下方源码构建。
+1. **安装 APK**：按下方说明从源码构建，或在 [Releases](../../releases) 查看是否已有可下载的安装包。
 2. **电脑端配对**：在电脑端 OpenMausBot 设置开启手机配对，支持局域网 IP、Tailscale 或自建 HTTPS 域名，打开 App 扫码或粘贴 `openmausbot://pair?...` / 网页配对链接。
 3. **免配对先行体验**：若暂无电脑环境，可在配对页底部直接进入 **Demo 模式**。
 4. **OPPO / 国行设备防杀后台建议**：
@@ -87,7 +88,7 @@
 .\gradlew.bat assembleRelease
 ```
 
-输出产物命名遵循：`app/build/outputs/apk/<buildType>/GrokMausBot-v<versionName>-<buildType>.apk`。
+输出产物命名遵循：`app/build/outputs/apk/<buildType>/OpenMausBot-Android-Unofficial-v<versionName>-<buildType>.apk`。
 
 ---
 

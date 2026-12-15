@@ -27,7 +27,7 @@ android {
         val verName = versionName
         outputs.all {
             val out = this as com.android.build.gradle.internal.api.BaseVariantOutputImpl
-            out.outputFileName = "GrokMausBot-v${verName}-${variantName}.apk"
+            out.outputFileName = "OpenMausBot-Android-Unofficial-v${verName}-${variantName}.apk"
         }
     }
 

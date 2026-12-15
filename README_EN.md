@@ -1,14 +1,15 @@
-# GrokMausBot Android
+# OpenMausBot for Android (Unofficial)
 
 [简体中文](README.md) | **English**
 
-[![Version](https://img.shields.io/badge/version-v1.2.6-111111.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.2.7-111111.svg)](CHANGELOG.md)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-19B85B.svg)](#requirements--build)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21-7C5CE6.svg)](app/build.gradle.kts)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-An unofficial native Android client for [OpenMausBot (MausBot)](https://github.com/milind-soni/OpenMausBot), built with Kotlin and Jetpack Compose.  
-Inspired by minimalist Grok Bot aesthetics, it connects directly to your desktop `companion` HTTP + SSE endpoint with low-power background keep-alive, actionable approval notifications, rich Markdown rendering, 3D cursor mascot animations, and voice I/O.
+This community-maintained Android adaptation of [OpenMausBot (MausBot)](https://github.com/milind-soni/OpenMausBot) is independent of the upstream team. Thanks to the OpenMausBot authors and contributors for their work.
+
+Pair your phone with the desktop companion to chat, reply and approve requests from Android notifications. You can also try the offline demo without pairing.
 
 ---
 
@@ -57,7 +58,7 @@ Inspired by minimalist Grok Bot aesthetics, it connects directly to your desktop
 
 ## Quick Start & Background Keep-Alive Setup
 
-1. **Install or Build**: Grab an APK from [Releases](../../releases) or build from source below.
+1. **Install the APK** — Build from source as described below, or check [Releases](../../releases) for available APKs.
 2. **Pair Desktop**: Enable mobile pairing in OpenMausBot on your computer (LAN IP, Tailscale, or HTTPS reverse proxy), then scan the QR code or paste an `openmausbot://pair?...` / web pairing link.
 3. **Try Without a Server**: Tap **Demo Mode** at the bottom of the pairing screen to explore the full UI and trigger test approval/question notifications.
 4. **OPPO / ColorOS Background Tips**:
@@ -87,7 +88,7 @@ Create `local.properties` in the project root pointing to your Android SDK, then
 .\gradlew.bat assembleRelease
 ```
 
-Artifacts are output as `app/build/outputs/apk/<buildType>/GrokMausBot-v<versionName>-<buildType>.apk`.
+Artifacts are output as `app/build/outputs/apk/<buildType>/OpenMausBot-Android-Unofficial-v<versionName>-<buildType>.apk`.
 
 ---
 

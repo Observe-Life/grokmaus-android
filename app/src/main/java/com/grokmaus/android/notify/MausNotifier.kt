@@ -89,7 +89,7 @@ class MausNotifier(private val context: Context) {
         )
         return NotificationCompat.Builder(context, CHANNEL_KEEPALIVE)
             .setSmallIcon(R.drawable.ic_maus_launcher_fg)
-            .setContentTitle("MausBot 后台服务")
+            .setContentTitle("OpenMausBot（非官方）后台服务")
             .setContentText(statusText)
             .setOngoing(false)
             .setSilent(true)
