@@ -101,7 +101,10 @@ class MausNotifier(private val context: Context) {
             .build()
     }
 
-    fun showApprovalNotification(item: PendingApprovalItem) {
+    fun showApprovalNotification(
+        item: PendingApprovalItem,
+        hideLockScreenContent: Boolean = false
+    ) {
         if (!hasNotificationPermission()) return
         val notifId = notificationIdForRequest(item.requestId)
 
@@ -126,6 +129,17 @@ class MausNotifier(private val context: Context) {
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setAutoCancel(true)
             .setContentIntent(contentPi)
+
+        if (hideLockScreenContent) {
+            val publicVersion = NotificationCompat.Builder(context, CHANNEL_APPROVAL)
+                .setSmallIcon(R.drawable.ic_maus_launcher_fg)
+                .setContentTitle("OpenMausBot（非官方）")
+                .setContentText("收到一条待处理的审批/提问")
+                .setAutoCancel(true)
+                .build()
+            builder.setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setPublicVersion(publicVersion)
+        }
 
         if (item.isQuestion) {
             val remoteInput = RemoteInput.Builder(KEY_REPLY_TEXT)
@@ -196,9 +210,15 @@ class MausNotifier(private val context: Context) {
         manager.notify(notifId, builder.build())
     }
 
-    fun showMessageNotification(botId: String, botName: String, threadId: String, body: String) {
+    fun showMessageNotification(
+        botId: String,
+        botName: String,
+        threadId: String,
+        body: String,
+        hideLockScreenContent: Boolean = false
+    ) {
         if (!hasNotificationPermission()) return
-        val notifId = ("msg:$botId").hashCode()
+        val notifId = ("msg:$botId:$threadId").hashCode()
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_BOT_ID, botId)
@@ -210,7 +230,7 @@ class MausNotifier(private val context: Context) {
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val notif = NotificationCompat.Builder(context, CHANNEL_MESSAGE)
+        val builder = NotificationCompat.Builder(context, CHANNEL_MESSAGE)
             .setSmallIcon(R.drawable.ic_maus_launcher_fg)
             .setContentTitle(botName)
             .setContentText(body)
@@ -218,8 +238,17 @@ class MausNotifier(private val context: Context) {
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .setContentIntent(pi)
-            .build()
-        manager.notify(notifId, notif)
+        if (hideLockScreenContent) {
+            val publicVersion = NotificationCompat.Builder(context, CHANNEL_MESSAGE)
+                .setSmallIcon(R.drawable.ic_maus_launcher_fg)
+                .setContentTitle("OpenMausBot（非官方）")
+                .setContentText("收到一条新回复")
+                .setAutoCancel(true)
+                .build()
+            builder.setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setPublicVersion(publicVersion)
+        }
+        manager.notify(notifId, builder.build())
     }
 
     fun updateSettled(notifId: Int, botName: String, statusText: String, botId: String, threadId: String) {

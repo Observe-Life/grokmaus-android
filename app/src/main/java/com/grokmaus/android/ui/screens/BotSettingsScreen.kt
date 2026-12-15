@@ -55,6 +55,7 @@ import com.grokmaus.android.data.AppUiState
 import com.grokmaus.android.data.ModelOption
 import com.grokmaus.android.data.VoiceOption
 import com.grokmaus.android.data.WireBot
+import com.grokmaus.android.data.orderModelsWithSelectedFirst
 import com.grokmaus.android.ui.components.BotMascotAvatar
 import com.grokmaus.android.ui.components.MAUS_COLOR_PALETTE
 import com.grokmaus.android.ui.components.MascotShape
@@ -514,18 +515,71 @@ fun BotSettingsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text("切换 ${bot.name} 的模型", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = primaryText)
                 Spacer(modifier = Modifier.height(4.dp))
-                uiState.availableModels.forEach { option ->
-                    val selected = bot.modelSelection?.model == option.model
+                val (pinnedSelected, remainingModels) = orderModelsWithSelectedFirst(
+                    uiState.availableModels,
+                    bot.modelSelection
+                )
+                if (pinnedSelected != null) {
+                    Text(
+                        text = "当前使用",
+                        color = secondaryText,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(start = 6.dp, top = 4.dp, bottom = 2.dp)
+                    )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(MausDimens.RadiusItem))
-                            .background(if (selected) softSurface else Color.Transparent)
+                            .background(softSurface)
+                            .clickable {
+                                showModelSheet = false
+                                scope.launch {
+                                    onSelectModel(pinnedSelected)
+                                        .onSuccess { Toast.makeText(context, "模型已切换", Toast.LENGTH_SHORT).show() }
+                                        .onFailure { Toast.makeText(context, it.message ?: "切换失败", Toast.LENGTH_SHORT).show() }
+                                }
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = pinnedSelected.label.ifBlank { pinnedSelected.model },
+                                color = primaryText,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(pinnedSelected.effectiveCategory(), color = secondaryText, fontSize = 12.sp)
+                        }
+                        Icon(Icons.Rounded.Check, contentDescription = null, tint = primaryText, modifier = Modifier.size(18.dp))
+                    }
+                }
+
+                var lastCategory: String? = null
+                remainingModels.forEach { option ->
+                    val category = option.effectiveCategory()
+                    if (category != lastCategory) {
+                        lastCategory = category
+                        Text(
+                            text = if (option.available) category else "$category（未就绪）",
+                            color = secondaryText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(start = 6.dp, top = 8.dp, bottom = 2.dp)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(MausDimens.RadiusItem))
+                            .background(Color.Transparent)
                             .clickable {
                                 showModelSheet = false
                                 scope.launch {
@@ -538,13 +592,17 @@ fun BotSettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(option.label.ifBlank { option.model }, color = primaryText, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                            if (option.provider.isNotBlank()) {
-                                Text(option.provider, color = secondaryText, fontSize = 12.5.sp)
+                            Text(
+                                text = option.label.ifBlank { option.model },
+                                color = if (option.available) primaryText else secondaryText,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            if (!option.available) {
+                                Text("当前引擎不可用", color = secondaryText, fontSize = 12.sp)
+                            } else if (option.isDefault) {
+                                Text("默认推荐", color = secondaryText, fontSize = 12.sp)
                             }
-                        }
-                        if (selected) {
-                            Icon(Icons.Rounded.Check, contentDescription = null, tint = primaryText, modifier = Modifier.size(18.dp))
                         }
                     }
                 }

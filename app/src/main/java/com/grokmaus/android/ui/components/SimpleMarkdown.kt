@@ -72,6 +72,7 @@ fun SimpleMarkdownText(
     modifier: Modifier = Modifier
 ) {
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
+    val fontScale = LocalChatFontScale.current.scale
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
 
@@ -83,9 +84,9 @@ fun SimpleMarkdownText(
             when (block) {
                 is MdBlock.Heading -> {
                     val fontSize = when (block.level) {
-                        1 -> 18.5.sp
-                        2 -> 17.sp
-                        else -> 15.8.sp
+                        1 -> (18.5f * fontScale).sp
+                        2 -> (17f * fontScale).sp
+                        else -> (15.8f * fontScale).sp
                     }
                     val styled = remember(block.text, textColor, isUserBubble) {
                         parseInlineMarkdown(block.text, textColor, isUserBubble)
@@ -95,7 +96,7 @@ fun SimpleMarkdownText(
                         color = textColor,
                         fontSize = fontSize,
                         fontWeight = FontWeight.Bold,
-                        lineHeight = (fontSize.value + 5f).sp
+                        lineHeight = (fontSize.value + 5f * fontScale).sp
                     )
                 }
 
@@ -149,8 +150,8 @@ fun SimpleMarkdownText(
                             text = block.code,
                             color = codeInk,
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 12.5.sp,
-                            lineHeight = 18.sp,
+                            fontSize = (12.5f * fontScale).sp,
+                            lineHeight = (18f * fontScale).sp,
                             modifier = Modifier
                                 .horizontalScroll(rememberScrollState())
                                 .padding(horizontal = 10.dp, vertical = 9.dp)
@@ -190,8 +191,8 @@ fun SimpleMarkdownText(
                         Text(
                             text = styled,
                             color = textColor.copy(alpha = 0.88f),
-                            fontSize = 14.5.sp,
-                            lineHeight = 20.sp
+                            fontSize = (14.5f * fontScale).sp,
+                            lineHeight = (20f * fontScale).sp
                         )
                     }
                 }
@@ -213,7 +214,7 @@ fun SimpleMarkdownText(
                                     Text(
                                         text = item.marker,
                                         color = textColor.copy(alpha = 0.78f),
-                                        fontSize = 15.sp,
+                                        fontSize = (15f * fontScale).sp,
                                         fontWeight = FontWeight.Medium,
                                         modifier = Modifier.padding(end = 7.dp)
                                     )
@@ -224,8 +225,8 @@ fun SimpleMarkdownText(
                                 Text(
                                     text = styled,
                                     color = textColor,
-                                    fontSize = 15.sp,
-                                    lineHeight = 21.sp,
+                                    fontSize = (15f * fontScale).sp,
+                                    lineHeight = (21f * fontScale).sp,
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -248,8 +249,8 @@ fun SimpleMarkdownText(
                     Text(
                         text = styled,
                         color = textColor,
-                        fontSize = 15.5.sp,
-                        lineHeight = 21.5.sp
+                        fontSize = (15.5f * fontScale).sp,
+                        lineHeight = (21.5f * fontScale).sp
                     )
                 }
             }

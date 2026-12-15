@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | **English**
 
-[![Version](https://img.shields.io/badge/version-v1.2.7-111111.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.3.3-111111.svg)](CHANGELOG.md)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-19B85B.svg)](#requirements--build)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21-7C5CE6.svg)](app/build.gradle.kts)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -15,11 +15,11 @@ Pair your phone with the desktop companion to chat, reply and approve requests f
 
 ## Screenshots
 
-> UI previews rendered from the `v1.2.6` Compose layout and Demo mode data (you may replace them with real-device captures anytime).
+> Real-device captures from `v1.3.3` (Demo mode).
 
-| Home · Official Mascots & States | Chat · Full Bubbles & Free Copy | Bot Settings · Official Bodies | Settings · Haptics & Keep-Alive |
+| Home · Pinned Mascots & Approvals | Task Center · Approvals & Routines | Chat · Multi-Thread & Action Cards | Bot Settings · Official Mascots |
 | :---: | :---: | :---: | :---: |
-| <img src="docs/screenshots/home.png" width="210" alt="Home Screen"/> | <img src="docs/screenshots/chat.png" width="210" alt="Chat Screen"/> | <img src="docs/screenshots/bot_settings.png" width="210" alt="Bot Settings Screen"/> | <img src="docs/screenshots/settings.png" width="210" alt="Settings Screen"/> |
+| <img src="docs/screenshots/home.jpg" width="210" alt="Home Screen"/> | <img src="docs/screenshots/task_center.jpg" width="210" alt="Task Center Screen"/> | <img src="docs/screenshots/chat.jpg" width="210" alt="Chat Screen"/> | <img src="docs/screenshots/bot_settings.jpg" width="210" alt="Bot Settings Screen"/> |
 
 ---
 
@@ -46,26 +46,32 @@ Pair your phone with the desktop companion to chat, reply and approve requests f
 
 5. **Low-Power SSE Keep-Alive & Direct Notification Approval**
    * **Zero-Polling Single SSE**: `MausKeepAliveService` maintains a single idle `OkHttp` SSE stream without holding a permanent `WakeLock`, pausing timers offline and resuming via `Last-Event-ID`.
-   * **Act Directly from Notifications**: High-priority `maus_approval` notifications include inline action buttons and `RemoteInput` quick replies handled in the background by `ApprovalActionReceiver`.
+   * **Act Directly from Notifications**: High-priority `maus_approval` notifications include inline action buttons, `RemoteInput` quick replies, and optional lock-screen content redaction (`VISIBILITY_PRIVATE`).
    * **Minimal Notification Mode**: Keep-alive status uses minimal silent importance with a one-tap shortcut to hide the ongoing channel icon while keeping approval alerts intact.
 
-6. **Media Uploads, Voice & Offline Demo**
+6. **Multi-Thread Switching, Task Center, Full-Text Search & System Share**
+   * **Multi-Session & Grouped Model Switcher**: Tap the center header capsule to switch or create threads (syncing API/routine/external threads), and switch models grouped by engine from the `···` menu with the active model pinned on top.
+   * **On-Demand Pagination & Scroll-to-Bottom**: Loads the latest `50` messages and fetches older pages on scroll via `before` cursors with a floating scroll-to-bottom button, draft persistence, failed-send retry, and live SSE `runtime` step-progress timelines.
+   * **Task Center & Routines**: Unified dashboard for Pending Approvals, Running tasks (with instant stop), Done, Failed items, and full `/api/routines` management.
+   * **Search & Android System Share**: Server `/api/search` full-text search with centered scope chips (*Current Thread* / *All Messages*) plus native Android `ACTION_SEND` / `ACTION_SEND_MULTIPLE` share integration.
+
+7. **Media Uploads, Voice & Offline Demo**
    * Photo & file uploads (`/api/attachments`, `/api/files`), microphone speech dictation, and desktop `/api/tts/speak` playback with local TTS fallback.
    * Portrait-locked ZXing QR scanner (zero GMS dependency, works on Chinese OEM ROMs, supports flashlight & gallery QR decode).
-   * Built-in **Demo Mode** and dedicated **Diagnostics & Lab** screen for testing notifications without a live desktop server.
+   * Built-in **Demo Mode** and dedicated **Diagnostics** screen for testing notifications without a live desktop server.
 
 ---
 
 ## Quick Start & Background Keep-Alive Setup
 
-1. **Install the APK** — Build from source as described below, or check [Releases](../../releases) for available APKs.
+1. **Install the APK**: Build from source below, or download `OpenMausBot-Android-Unofficial-v1.3.3-release.apk` from [Releases](../../releases).
 2. **Pair Desktop**: Enable mobile pairing in OpenMausBot on your computer (LAN IP, Tailscale, or HTTPS reverse proxy), then scan the QR code or paste an `openmausbot://pair?...` / web pairing link.
 3. **Try Without a Server**: Tap **Demo Mode** at the bottom of the pairing screen to explore the full UI and trigger test approval/question notifications.
 4. **OPPO / ColorOS Background Tips**:
-   * Open **Settings** (top-left profile icon) → **Background & Notifications**;
-   * Enable Notification Permission and tap **Ignore Battery Optimizations**;
+   * Open **Settings** (top-left profile icon) → **Computer & Connection** → **Background & Keep-Alive Permissions**;
+   * Tap **Ignore Battery Optimizations** to whitelist the app;
    * Optionally hide the keep-alive channel while keeping approval alerts enabled;
-   * Open **App Info** to allow full background activity, auto-launch, and lock the app in Recents.
+   * Open **App Background Details** to allow full background activity, auto-launch, and lock the app in Recents.
 
 ---
 
@@ -122,8 +128,8 @@ Artifacts are output as `app/build/outputs/apk/<buildType>/OpenMausBot-Android-U
     │       ├── voice/                          # MausVoiceManager
     │       └── ui/
     │           ├── theme/                      # Theme.kt, Tokens.kt
-    │           ├── components/                 # OfficialMascotAssets, BotMascotAvatar, FloatingContextMenu, MausDesignSystem, SimpleMarkdown, ModernScanOverlayView
-    │           └── screens/                    # HomeScreen, ChatScreen, BotSettingsScreen, SettingsScreen, DiagnosticsScreen, PairingScreen, PortraitCaptureActivity
+    │           ├── components/                 # OfficialMascotAssets, BotMascotAvatar, ExecutionTimeline, FloatingContextMenu, MausDesignSystem, SimpleMarkdown, ModernScanOverlayView
+    │           └── screens/                    # HomeScreen, ChatScreen, TaskCenterScreen, RoutinesScreen, SearchScreen, BotSettingsScreen, SettingsScreen, DiagnosticsScreen, PairingScreen, PortraitCaptureActivity
     └── test/java/com/grokmaus/android/
         └── ProtocolAndModelsTest.kt
 ```

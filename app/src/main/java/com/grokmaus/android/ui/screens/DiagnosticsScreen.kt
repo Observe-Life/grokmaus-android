@@ -9,6 +9,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -103,12 +104,19 @@ fun DiagnosticsScreen(
             .background(surfaceColor)
             .statusBarsPadding()
             .navigationBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = MausDimens.ScreenHorizontal)
     ) {
-        MausTopBar(title = "测试与实验室", onBack = onBack)
+        Box(modifier = Modifier.padding(horizontal = MausDimens.ScreenHorizontal)) {
+            MausTopBar(title = "测试与实验室", onBack = onBack)
+        }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = MausDimens.ScreenHorizontal)
+        ) {
+            Spacer(modifier = Modifier.height(6.dp))
 
         // Group 1: Notification approval & quick reply test
         MausSectionTitle("通知栏交互测试")
@@ -204,6 +212,7 @@ fun DiagnosticsScreen(
         }
 
         Spacer(modifier = Modifier.height(28.dp))
+        }
     }
 }
 

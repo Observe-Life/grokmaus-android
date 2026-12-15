@@ -3,9 +3,11 @@ package com.grokmaus.android.data
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonPrimitive
 
 val MausJson = Json {
     ignoreUnknownKeys = true
@@ -41,8 +43,47 @@ data class ModelOption(
     val instanceId: String = "",
     val model: String = "",
     val label: String = "",
-    val provider: String = ""
-)
+    val provider: String = "",
+    val groupLabel: String = "",
+    val available: Boolean = true,
+    val isDefault: Boolean = false
+) {
+    fun effectiveCategory(): String {
+        return groupLabel.takeIf { it.isNotBlank() }
+            ?: provider.takeIf { it.isNotBlank() }
+            ?: instanceId.takeIf { it.isNotBlank() }
+            ?: "其他引擎"
+    }
+}
+
+/**
+ * Pins the currently selected model to the top (synthesizing a fallback entry if absent from [models])
+ * and returns it alongside the remaining deduplicated options.
+ */
+fun orderModelsWithSelectedFirst(
+    models: List<ModelOption>,
+    selected: ModelSelection?
+): Pair<ModelOption?, List<ModelOption>> {
+    val selModel = selected?.model?.takeIf { it.isNotBlank() } ?: return null to models
+    val selInst = selected.instanceId?.takeIf { it.isNotBlank() }
+    val matchIdx = models.indexOfFirst { opt ->
+        opt.model == selModel && (selInst == null || opt.instanceId.isBlank() || opt.instanceId == selInst)
+    }
+    if (matchIdx >= 0) {
+        val matched = models[matchIdx]
+        val remaining = models.filterIndexed { index, _ -> index != matchIdx }
+        return matched to remaining
+    }
+    val fallback = ModelOption(
+        instanceId = selInst.orEmpty(),
+        model = selModel,
+        label = selected.label?.takeIf { it.isNotBlank() } ?: selModel,
+        provider = selected.provider.orEmpty(),
+        groupLabel = selected.provider?.takeIf { it.isNotBlank() } ?: selInst.orEmpty(),
+        available = true
+    )
+    return fallback to models
+}
 
 @Serializable
 data class VoiceOption(
@@ -57,11 +98,36 @@ data class WireTask(
     val title: String? = null,
     val createdAt: Long? = null,
     val updatedAt: Long? = null,
+    val lastThreadOrderAt: Long? = null,
+    val archivedAt: Long? = null,
     val unread: Boolean? = null,
     val busy: Boolean? = null,
+    val waitingForTeammates: Boolean? = null,
     val pinned: Boolean? = null,
+    val routineRunId: String? = null,
+    val botApi: Boolean? = null,
+    val outside: Boolean? = null,
+    val sharedChat: Boolean? = null,
+    val activity: JsonElement? = null,
     val modelSelection: ModelSelection? = null
-)
+) {
+    fun displayTitle(fallback: String = "对话"): String {
+        val t = title?.trim().orEmpty()
+        return if (t.isNotEmpty()) t else fallback
+    }
+
+    fun sourceTag(): String? {
+        return when {
+            !routineRunId.isNullOrBlank() -> "定时任务"
+            botApi == true || outside == true -> "外部/API"
+            archivedAt != null -> "已归档"
+            sharedChat == true -> "主对话"
+            else -> null
+        }
+    }
+
+    fun sortTimestamp(): Long = lastThreadOrderAt ?: updatedAt ?: createdAt ?: 0L
+}
 
 @Serializable
 data class WireBot(
@@ -97,13 +163,41 @@ data class WireBot(
     val modelSelection: ModelSelection? = null,
     val updatedAt: Long? = null,
     val createdAt: Long? = null,
-    val tasks: List<WireTask>? = null
+    val tasks: List<WireTask>? = null,
+    val messages: List<WireMessage>? = null,
+    val hasMore: Boolean? = null,
+    val activeLeafId: String? = null
 ) {
     fun effectiveThreadId(): String =
         threadId?.takeIf { it.isNotBlank() }
             ?: mainThreadId?.takeIf { it.isNotBlank() }
             ?: tasks?.firstOrNull()?.threadId
             ?: id
+
+    /** Returns every known session thread for this bot (main + sub-sessions), pinned/active ordered. */
+    fun allTasksSorted(): List<WireTask> {
+        val raw = tasks.orEmpty()
+        val activeTid = effectiveThreadId()
+        val seen = HashSet<String>()
+        val list = mutableListOf<WireTask>()
+        raw.forEach { t ->
+            if (t.threadId.isNotBlank() && seen.add(t.threadId)) {
+                list.add(t)
+            }
+        }
+        val mainTid = mainThreadId?.takeIf { it.isNotBlank() }
+        if (mainTid != null && seen.add(mainTid)) {
+            list.add(WireTask(threadId = mainTid, title = "主对话", createdAt = createdAt, updatedAt = updatedAt))
+        }
+        if (activeTid.isNotBlank() && seen.add(activeTid)) {
+            list.add(WireTask(threadId = activeTid, title = "主对话", createdAt = createdAt, updatedAt = updatedAt))
+        }
+        return list.sortedWith(
+            compareByDescending<WireTask> { it.pinned == true }
+                .thenByDescending { it.threadId == activeTid }
+                .thenByDescending { it.sortTimestamp() }
+        )
+    }
 
     fun effectiveAvatarUrl(): String? =
         avatarUrl?.takeIf { it.isNotBlank() }
@@ -171,7 +265,9 @@ data class WireTool(
     val status: String? = null,
     val state: String? = null,
     val detail: String? = null,
-    val partial: Boolean? = null
+    val partial: Boolean? = null,
+    val ok: Boolean? = null,
+    val summary: String? = null
 )
 
 @Serializable
@@ -186,6 +282,7 @@ data class AskQuestionItem(
     val header: String? = null,
     val options: List<AskQuestionOption>? = null,
     val multiple: Boolean? = null,
+    val multiSelect: Boolean? = null,
     val custom: Boolean? = null
 )
 
@@ -239,16 +336,45 @@ data class WireMessage(
     val tool: WireTool? = null,
     val turnTerminal: Boolean? = null,
     val turnSucceeded: Boolean? = null,
+    val turnId: String? = null,
+    val stoppedBy: JsonElement? = null,
     val requestPending: Boolean? = null,
     val sendId: String? = null,
     val clientId: String? = null,
     val from: MessageFrom? = null,
     val reaction: String? = null,
     val reactions: List<MessageReaction>? = null,
+    val inbox: JsonElement? = null,
+    val automation: JsonElement? = null,
+    val comm: JsonElement? = null,
     // Local optimistic UI state
     val localPending: Boolean = false,
     val localFailed: Boolean = false
 ) {
+    /** Provides readable fallback text for external/inbox/automation/comm bridge rows whose `text` may be empty. */
+    fun fallbackDisplayText(): String {
+        val direct = text?.takeIf { it.isNotBlank() }
+        if (direct != null) return direct
+        (inbox as? JsonObject)?.let { obj ->
+            val preview = listOf("summary", "title", "body", "note", "source")
+                .mapNotNull { k -> (obj[k] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() } }
+                .firstOrNull()
+            if (preview != null) return preview
+        }
+        (automation as? JsonObject)?.let { obj ->
+            val name = (obj["routineName"] as? JsonPrimitive)?.content
+                ?: (obj["name"] as? JsonPrimitive)?.content
+                ?: "自动任务动态"
+            return name
+        }
+        (comm as? JsonObject)?.let { obj ->
+            val target = (obj["withName"] as? JsonPrimitive)?.content
+                ?: (obj["targetName"] as? JsonPrimitive)?.content
+                ?: (obj["botName"] as? JsonPrimitive)?.content
+            if (!target.isNullOrBlank()) return "协作消息 · $target"
+        }
+        return ""
+    }
     /**
      * Returns true when this row is an internal turn digest receipt (`kind == "digest"` or fallback
      * `[digest]` wrapper) that summarizes tool activity and duplicates the terminal reply text.
@@ -327,15 +453,34 @@ data class NotificationPayload(
 )
 
 @Serializable
+data class WireGroup(
+    val id: String = "",
+    val threadId: String = "",
+    val name: String = "",
+    val description: String? = null,
+    val unread: Boolean? = null,
+    val dm: Boolean? = null,
+    val busyBotId: String? = null,
+    val updatedAt: Long? = null,
+    val createdAt: Long? = null,
+    val memberIds: List<String>? = null,
+    val messages: List<WireMessage>? = null,
+    val hasMore: Boolean? = null
+)
+
+@Serializable
 data class BotsResponse(
     val bots: List<WireBot>? = null,
-    val messages: Map<String, List<WireMessage>>? = null
+    val groups: List<WireGroup>? = null,
+    val messages: Map<String, List<WireMessage>>? = null,
+    val cursor: String? = null
 )
 
 @Serializable
 data class ThreadMessagesResponse(
     val messages: List<WireMessage>? = null,
-    val hasMore: Boolean? = null
+    val hasMore: Boolean? = null,
+    val activeLeafId: String? = null
 )
 
 @Serializable
@@ -378,17 +523,155 @@ data class InstanceModelEntry(
 )
 
 @Serializable
+data class SearchHit(
+    val threadId: String = "",
+    val messageId: String = "",
+    val at: Long = 0L,
+    val role: String = "bot",
+    val kind: String = "text",
+    val snippet: String = "",
+    val matchStart: Int = 0,
+    val matchLength: Int = 0,
+    val from: String? = null,
+    val botId: String? = null,
+    val groupId: String? = null,
+    val name: String = "",
+    val task: String? = null,
+    val onActivePath: Boolean = true
+)
+
+@Serializable
+data class SearchResponse(
+    val hits: List<SearchHit>? = null
+)
+
+@Serializable
+data class WireRoutineSchedule(
+    val type: String = "daily",
+    val time: String? = null,
+    val weekdays: List<Int>? = null,
+    val everyMinutes: Int? = null,
+    val anchorAt: Long? = null,
+    val at: Long? = null,
+    val cron: String? = null,
+    val expression: String? = null,
+    val timezone: String? = null
+) {
+    fun describeLabel(): String {
+        return when (type.lowercase()) {
+            "daily" -> {
+                val t = time?.takeIf { it.isNotBlank() } ?: "09:00"
+                val days = weekdays.orEmpty()
+                when {
+                    days.isEmpty() || days.size == 7 -> "每天 $t"
+                    days.sorted() == listOf(1, 2, 3, 4, 5) -> "工作日 $t"
+                    days.sorted() == listOf(0, 6) -> "周末 $t"
+                    else -> "每周指定日 $t"
+                }
+            }
+            "interval" -> "每 ${everyMinutes ?: 60} 分钟"
+            "once" -> "单次执行"
+            "cron" -> "Cron ${cron ?: expression ?: ""}".trim()
+            else -> type
+        }
+    }
+}
+
+@Serializable
+data class WireRoutineRun(
+    val id: String = "",
+    val routineId: String = "",
+    val routineName: String = "",
+    val prompt: String? = null,
+    val target: String = "bot",
+    val goalStatus: String? = null,
+    val botId: String = "",
+    val groupId: String? = null,
+    val scheduledFor: Long = 0L,
+    val status: String = "running",
+    val manual: Boolean = false,
+    val triggerSource: String? = null,
+    val executionThreadId: String? = null,
+    val resultsThreadId: String? = null,
+    val threadId: String? = null,
+    val startedAt: Long? = null,
+    val finishedAt: Long? = null,
+    val output: String? = null,
+    val error: String? = null,
+    val attention: String? = null
+) {
+    fun effectiveThreadId(): String? =
+        executionThreadId?.takeIf { it.isNotBlank() }
+            ?: threadId?.takeIf { it.isNotBlank() }
+            ?: resultsThreadId?.takeIf { it.isNotBlank() }
+
+    fun isActive(): Boolean = status.equals("running", true) || status.equals("queued", true) || status.equals("pending", true)
+    fun isFailed(): Boolean = status.equals("failed", true) || status.equals("error", true) || goalStatus.equals("failed", true) || goalStatus.equals("blocked", true)
+}
+
+@Serializable
+data class WireRoutine(
+    val id: String = "",
+    val name: String = "",
+    val prompt: String = "",
+    val target: String = "bot",
+    val botId: String = "",
+    val groupId: String? = null,
+    val enabled: Boolean = true,
+    val schedule: WireRoutineSchedule = WireRoutineSchedule(),
+    val durationMinutes: Int? = null,
+    val timeoutMinutes: Int? = null,
+    val runOnStartup: Boolean? = null,
+    val updatedAt: Long? = null,
+    val createdAt: Long? = null
+)
+
+@Serializable
+data class RoutinesResponse(
+    val routines: List<WireRoutine>? = null,
+    val runs: List<WireRoutineRun>? = null,
+    val history: List<WireRoutineRun>? = null
+)
+
+@Serializable
 data class ServerEventFrame(
     val kind: String? = null,
     val cursor: String? = null,
     val resumed: Boolean? = null,
     val bot: WireBot? = null,
+    val tasksPartial: Boolean? = null,
     val botIds: List<String>? = null,
     val botId: String? = null,
     val threadId: String? = null,
     val message: WireMessage? = null,
     val notification: NotificationPayload? = null,
-    val ids: List<String>? = null
+    val ids: List<String>? = null,
+    val group: WireGroup? = null,
+    val groupId: String? = null,
+    val routine: WireRoutine? = null,
+    val routineId: String? = null,
+    val run: WireRoutineRun? = null,
+    val event: JsonObject? = null
+)
+
+enum class ChatFontScale(val scale: Float, val label: String) {
+    SMALL(0.90f, "小"),
+    NORMAL(1.00f, "标准"),
+    LARGE(1.12f, "大"),
+    EXTRA_LARGE(1.24f, "特大");
+
+    companion object {
+        fun fromKey(key: String?): ChatFontScale =
+            entries.firstOrNull { it.name.equals(key, ignoreCase = true) } ?: NORMAL
+    }
+}
+
+@Serializable
+data class NotificationPreferences(
+    val approvalAndQuestion: Boolean = true,
+    val taskResults: Boolean = true,
+    val regularReplies: Boolean = true,
+    val hideLockScreenContent: Boolean = false
 )
 
 @Serializable

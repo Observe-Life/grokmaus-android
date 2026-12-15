@@ -63,11 +63,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.outlined.AddComment
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -77,6 +80,7 @@ import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -91,6 +95,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -99,10 +104,13 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -118,6 +126,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -132,6 +141,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.grokmaus.android.data.AppUiState
+import com.grokmaus.android.data.ConnectionState
 import com.grokmaus.android.data.MessageReaction
 import com.grokmaus.android.data.ModelOption
 import com.grokmaus.android.data.OptionCardData
@@ -139,14 +149,19 @@ import com.grokmaus.android.data.ServerConnection
 import com.grokmaus.android.data.WireAttachment
 import com.grokmaus.android.data.WireBot
 import com.grokmaus.android.data.WireMessage
+import com.grokmaus.android.data.orderModelsWithSelectedFirst
 import com.grokmaus.android.ui.components.AnchorHorizontalAlign
 import com.grokmaus.android.ui.components.AnchoredDropPopup
 import com.grokmaus.android.ui.components.AnchoredMessageReactionMenu
 import com.grokmaus.android.ui.components.BotMascotAvatar
+import com.grokmaus.android.ui.components.ChatFeedItem
+import com.grokmaus.android.ui.components.ExecutionTimelineCard
 import com.grokmaus.android.ui.components.FloatingMenuAction
 import com.grokmaus.android.ui.components.LocalMausHapticsEnabled
 import com.grokmaus.android.ui.components.MausPrimaryButton
 import com.grokmaus.android.ui.components.SimpleMarkdownText
+import com.grokmaus.android.ui.components.buildChatFeedItems
+import com.grokmaus.android.ui.components.buildLiveTimelineItem
 import com.grokmaus.android.ui.components.extractDigestToolSummary
 import com.grokmaus.android.ui.components.fingerLongPressClickable
 import com.grokmaus.android.ui.components.performMausHaptic
@@ -160,12 +175,54 @@ import com.grokmaus.android.ui.theme.isMausDarkTheme
 import com.grokmaus.android.voice.MausVoiceManager
 import com.grokmaus.android.voice.SpeechDictationController
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
+
+@Composable
+private fun ScrollToBottomFab(
+    visible: Boolean,
+    surfaceColor: Color,
+    borderColor: Color,
+    primaryText: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn() + scaleIn(initialScale = 0.85f),
+        exit = fadeOut() + scaleOut(targetScale = 0.85f),
+        modifier = modifier
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .shadow(
+                    elevation = 4.dp,
+                    shape = CircleShape,
+                    ambientColor = Color.Black.copy(alpha = 0.14f),
+                    spotColor = Color.Black.copy(alpha = 0.14f)
+                )
+                .clip(CircleShape)
+                .background(surfaceColor.copy(alpha = 0.95f))
+                .border(0.75.dp, borderColor.copy(alpha = 0.7f), CircleShape)
+                .pressScaleClickable(onClick = onClick),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = "回到底部",
+                tint = primaryText,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+    }
+}
 
 private enum class ComposerTrailingMode {
     STOP,
@@ -178,11 +235,22 @@ private enum class ComposerTrailingMode {
 @Composable
 fun ChatScreen(
     bot: WireBot,
+    threadId: String,
+    focusMessageId: String? = null,
+    incomingSharedText: String? = null,
+    incomingSharedUris: List<Uri> = emptyList(),
+    onConsumeIncomingShare: () -> Unit = {},
     uiState: AppUiState,
     voiceManager: MausVoiceManager,
     buildAttachmentUrl: (String) -> String?,
     onBack: () -> Unit,
+    onSelectThread: (String) -> Unit,
+    onCreateThread: suspend () -> Result<String?>,
+    onLoadOlder: suspend () -> Result<Unit>,
+    onSaveDraft: (String) -> Unit,
     onSendMessage: suspend (String, List<WireAttachment>) -> Result<Unit>,
+    onRetryFailedMessage: suspend (WireMessage) -> Result<Unit>,
+    onDeleteFailedMessage: (String) -> Unit,
     onUploadImage: suspend (String, ByteArray, String) -> Result<WireAttachment>,
     onUploadFile: suspend (String, ByteArray, String) -> Result<WireAttachment>,
     onApproveCard: suspend (WireMessage, Boolean, Boolean) -> Result<Unit>,
@@ -193,43 +261,57 @@ fun ChatScreen(
     onToggleHideTools: () -> Unit,
     onToggleAutoSpeak: () -> Unit,
     onOpenBotSettings: () -> Unit,
+    onOpenThreadSearch: () -> Unit,
+    onReconnect: suspend () -> Result<Unit>,
     onSelectModel: suspend (ModelOption) -> Result<Unit>,
     onRefreshModels: suspend () -> List<ModelOption>
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
-    val threadId = bot.effectiveThreadId()
     val rawMessages = uiState.messagesByThread[threadId].orEmpty()
+    val hasMoreHistory = uiState.hasMoreByThread[threadId] ?: false
+    val isLoadingOlder = uiState.loadingOlderThreads.contains(threadId)
     val speakingMessageId by voiceManager.speakingMessageId.collectAsStateWithLifecycle()
 
     val screenWidthDp = LocalConfiguration.current.screenWidthDp.dp
     val maxBubbleWidth = (screenWidthDp * 0.78f).coerceAtMost(320.dp)
 
-    val visibleMessages = remember(rawMessages, uiState.hideToolLogs) {
-        rawMessages.filterNot { it.isHiddenFromChat(uiState.hideToolLogs) }
+    val feedItems = remember(rawMessages, uiState.hideToolLogs) {
+        buildChatFeedItems(rawMessages, uiState.hideToolLogs)
     }
-    val reversedMessages = remember(visibleMessages) {
-        visibleMessages.asReversed()
+    val reversedFeedItems = remember(feedItems) {
+        feedItems.asReversed()
     }
 
-    var inputText by remember { mutableStateOf("") }
-    var pendingAttachments by remember { mutableStateOf<List<WireAttachment>>(emptyList()) }
+    var inputText by remember(threadId) {
+        mutableStateOf(uiState.draftsByThread[threadId].orEmpty())
+    }
+    var pendingAttachments by remember(threadId) { mutableStateOf<List<WireAttachment>>(emptyList()) }
     var isUploadingAttachment by remember { mutableStateOf(false) }
     var showAttachmentMenu by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showModelMenu by remember { mutableStateOf(false) }
+    var showSessionMenu by remember { mutableStateOf(false) }
     var isLoadingModels by remember { mutableStateOf(false) }
     var attachmentButtonBounds by remember { mutableStateOf(IntRect.Zero) }
-    var modelButtonBounds by remember { mutableStateOf(IntRect.Zero) }
+    var centerPillBounds by remember { mutableStateOf(IntRect.Zero) }
     var overflowButtonBounds by remember { mutableStateOf(IntRect.Zero) }
     var longPressedMessage by remember { mutableStateOf<WireMessage?>(null) }
     var longPressAnchor by remember { mutableStateOf(IntOffset.Zero) }
-    var freeSelectMessageId by remember(bot.id) { mutableStateOf<String?>(null) }
+    var freeSelectMessageId by remember(bot.id, threadId) { mutableStateOf<String?>(null) }
     var selectionClearTick by remember { mutableIntStateOf(0) }
+    var highlightedMessageId by remember(threadId) { mutableStateOf<String?>(null) }
+    var loadOlderFailed by remember(threadId) { mutableStateOf(false) }
+    var loadOlderErrorDetail by remember(threadId) { mutableStateOf<String?>(null) }
     val focusManager = LocalFocusManager.current
     val view = LocalView.current
     val hapticsEnabled = LocalMausHapticsEnabled.current
+
+    fun updateDraftInput(next: String) {
+        inputText = next
+        onSaveDraft(next)
+    }
 
     fun clearTextSelection() {
         focusManager.clearFocus(force = true)
@@ -256,10 +338,61 @@ fun ChatScreen(
     }
 
     val listState = rememberLazyListState()
-    LaunchedEffect(reversedMessages.size, bot.isRunning()) {
-        if (reversedMessages.isNotEmpty() && listState.firstVisibleItemIndex <= 2) {
+    val liveSteps = uiState.liveStepsByThread[threadId].orEmpty()
+    val showScrollToBottom by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex >= 2 ||
+                (listState.firstVisibleItemIndex == 1 && listState.firstVisibleItemScrollOffset > 120)
+        }
+    }
+    LaunchedEffect(reversedFeedItems.size, bot.isRunning(), focusMessageId) {
+        if (focusMessageId == null && reversedFeedItems.isNotEmpty() && listState.firstVisibleItemIndex <= 2) {
             listState.scrollToItem(0)
         }
+    }
+
+    LaunchedEffect(focusMessageId, reversedFeedItems) {
+        if (!focusMessageId.isNullOrBlank()) {
+            val targetIdx = reversedFeedItems.indexOfFirst {
+                it is ChatFeedItem.SingleMessage && it.message.id == focusMessageId
+            }
+            if (targetIdx >= 0) {
+                val offset = if (bot.isRunning()) 1 else 0
+                listState.animateScrollToItem(targetIdx + offset)
+                highlightedMessageId = focusMessageId
+                delay(1800)
+                highlightedMessageId = null
+            }
+        }
+    }
+
+    // Trigger older history pagination when scrolling near top of feed (end of reversed LazyColumn).
+    // IMPORTANT: Never key LaunchedEffect on isLoadingOlder/hasMoreHistory/size or it cancels its own HTTP call!
+    val latestHasMore by rememberUpdatedState(hasMoreHistory)
+    val latestLoadingOlder by rememberUpdatedState(isLoadingOlder)
+    val latestLoadFailed by rememberUpdatedState(loadOlderFailed)
+    val latestOnLoadOlder by rememberUpdatedState(onLoadOlder)
+
+    LaunchedEffect(listState, threadId) {
+        snapshotFlow {
+            val visible = listState.layoutInfo.visibleItemsInfo
+            val lastVisible = visible.lastOrNull()?.index ?: 0
+            val total = listState.layoutInfo.totalItemsCount
+            total > 0 && lastVisible >= (total - 4).coerceAtLeast(0)
+        }
+            .distinctUntilChanged()
+            .collect { nearOldest ->
+                if (nearOldest && latestHasMore && !latestLoadingOlder && !latestLoadFailed) {
+                    scope.launch {
+                        val res = latestOnLoadOlder()
+                        loadOlderFailed = res.isFailure
+                        loadOlderErrorDetail = res.exceptionOrNull()?.message
+                            ?.trim()
+                            ?.takeIf { it.isNotBlank() }
+                            ?.take(48)
+                    }
+                }
+            }
     }
 
     fun handleSelectedUri(uri: Uri, asImage: Boolean) {
@@ -269,7 +402,8 @@ fun ChatScreen(
                 readUriPayload(context, uri, defaultName = if (asImage) "photo.jpg" else "file.bin", maxBytes = 20 * 1024 * 1024)
             }
             readResult.onSuccess { (name, mime, bytes) ->
-                val uploadRes = if (asImage && mime.startsWith("image/")) {
+                val resolvedAsImage = asImage || mime.startsWith("image/")
+                val uploadRes = if (resolvedAsImage && mime.startsWith("image/")) {
                     onUploadImage(mime, bytes, name)
                 } else {
                     onUploadFile(mime, bytes, name)
@@ -284,6 +418,21 @@ fun ChatScreen(
                 Toast.makeText(context, err.message ?: "读取文件失败", Toast.LENGTH_SHORT).show()
             }
             isUploadingAttachment = false
+        }
+    }
+
+    // Consume Android system share payload into composer draft & attachments
+    LaunchedEffect(incomingSharedText, incomingSharedUris) {
+        if (!incomingSharedText.isNullOrBlank() || incomingSharedUris.isNotEmpty()) {
+            if (!incomingSharedText.isNullOrBlank()) {
+                val merged = if (inputText.isBlank()) incomingSharedText else "${inputText.trimEnd()}\n$incomingSharedText"
+                updateDraftInput(merged)
+            }
+            incomingSharedUris.forEach { uri ->
+                val mime = context.contentResolver.getType(uri).orEmpty()
+                handleSelectedUri(uri, asImage = mime.startsWith("image/"))
+            }
+            onConsumeIncomingShare()
         }
     }
 
@@ -310,7 +459,7 @@ fun ChatScreen(
                 ?.trim()
                 .orEmpty()
             if (spoken.isNotBlank()) {
-                inputText = if (inputText.isBlank()) spoken else "${inputText.trimEnd()} $spoken"
+                updateDraftInput(if (inputText.isBlank()) spoken else "${inputText.trimEnd()} $spoken")
             }
         }
     }
@@ -327,7 +476,7 @@ fun ChatScreen(
             val started = dictation.start(
                 onPartialOrFinal = { recognized, isFinal ->
                     if (recognized.isNotBlank()) {
-                        inputText = if (basePrefix.isEmpty()) recognized else "$basePrefix $recognized"
+                        updateDraftInput(if (basePrefix.isEmpty()) recognized else "$basePrefix $recognized")
                     }
                     if (isFinal) {
                         isListening = false
@@ -385,135 +534,290 @@ fun ChatScreen(
         Column(modifier = Modifier.fillMaxSize()) {
             // Message Feed: top = statusBarTop + 88.dp clears both status bar and floating header
             // even when only 1 message; reverseLayout=true opens directly at latest message.
-            LazyColumn(
-                state = listState,
-                reverseLayout = true,
+            Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .pointerInput(Unit) {
-                        detectTapGestures(onTap = { clearTextSelection() })
-                    },
-                contentPadding = PaddingValues(
-                    start = MausDimens.ScreenHorizontal,
-                    end = MausDimens.ScreenHorizontal,
-                    top = statusBarTop + MausDimens.ChatListTopClearance,
-                    bottom = MausDimens.ChatListBottomClearance
-                ),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                if (bot.isRunning()) {
-                    item(key = "typing_indicator") {
-                        TypingIndicatorBubble(
-                            bot = bot,
-                            baseUrl = uiState.activeConnection?.baseUrl,
-                            authToken = uiState.activeConnection?.token,
-                            botBubbleColor = botBubbleColor,
-                            dotColor = secondaryText
-                        )
+                LazyColumn(
+                    state = listState,
+                    reverseLayout = true,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            detectTapGestures(onTap = { clearTextSelection() })
+                        },
+                    contentPadding = PaddingValues(
+                        start = MausDimens.ScreenHorizontal,
+                        end = MausDimens.ScreenHorizontal,
+                        top = statusBarTop + MausDimens.ChatListTopClearance,
+                        bottom = MausDimens.ChatListBottomClearance
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    if (bot.isRunning()) {
+                        item(key = "typing_indicator") {
+                            TypingIndicatorBubble(
+                                bot = bot,
+                                baseUrl = uiState.activeConnection?.baseUrl,
+                                authToken = uiState.activeConnection?.token,
+                                botBubbleColor = botBubbleColor,
+                                dotColor = secondaryText
+                            )
+                        }
                     }
-                }
 
-                itemsIndexed(reversedMessages, key = { index, msg -> "${msg.id}_$index" }) { index, msg ->
-                    val olderMsg = reversedMessages.getOrNull(index + 1)
-                    val newerMsg = reversedMessages.getOrNull(index - 1)
-                    val olderAt = olderMsg?.at ?: 0L
-                    val curAt = msg.at ?: 0L
-                    val showDateHeader = curAt > 0L &&
-                        (index == reversedMessages.lastIndex || curAt - olderAt > 15 * 60_000L)
-
-                    val groupWithPrev = !showDateHeader &&
-                        olderMsg != null &&
-                        olderMsg.role == msg.role &&
-                        olderMsg.kind == "text" &&
-                        msg.kind == "text" &&
-                        (curAt - (olderMsg.at ?: 0L)) in 0L..120_000L
-
-                    val groupWithNext = newerMsg != null &&
-                        newerMsg.role == msg.role &&
-                        newerMsg.kind == "text" &&
-                        msg.kind == "text" &&
-                        ((newerMsg.at ?: 0L) - curAt) in 0L..120_000L
-
-                    val bottomTurnGap = if (!groupWithNext) 7.dp else 0.dp
-                    val bubbleShape = resolveGroupedBubbleShape(
-                        isUser = msg.role == "user",
-                        groupWithPrev = groupWithPrev,
-                        groupWithNext = groupWithNext
-                    )
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = bottomTurnGap)
-                    ) {
-                        if (showDateHeader) {
+                    if (liveSteps.isNotEmpty()) {
+                        item(key = "live_steps_timeline") {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 8.dp),
-                                contentAlignment = Alignment.Center
+                                    .padding(vertical = 3.dp)
                             ) {
-                                Text(
-                                    text = formatChatTimestamp(curAt),
-                                    color = secondaryText,
-                                    fontSize = 12.sp
+                                ExecutionTimelineCard(
+                                    item = buildLiveTimelineItem(threadId, liveSteps),
+                                    containerColor = botBubbleColor,
+                                    primaryText = primaryText,
+                                    secondaryText = secondaryText
+                                )
+                            }
+                        }
+                    }
+
+                itemsIndexed(reversedFeedItems, key = { index, item -> "${item.itemKey}_$index" }) { index, feedItem ->
+                    val olderItem = reversedFeedItems.getOrNull(index + 1)
+                    val newerItem = reversedFeedItems.getOrNull(index - 1)
+                    val olderAt = olderItem?.timestamp ?: 0L
+                    val curAt = feedItem.timestamp
+                    val showDateHeader = curAt > 0L &&
+                        (index == reversedFeedItems.lastIndex || curAt - olderAt > 15 * 60_000L)
+
+                    when (feedItem) {
+                        is ChatFeedItem.ExecutionTimelineItem -> {
+                            Column(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                                if (showDateHeader) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = formatChatTimestamp(curAt),
+                                            color = secondaryText,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                }
+                                ExecutionTimelineCard(
+                                    item = feedItem,
+                                    containerColor = botBubbleColor,
+                                    primaryText = primaryText,
+                                    secondaryText = secondaryText
                                 )
                             }
                         }
 
-                        MessageItemRow(
-                            msg = msg,
-                            currentBotId = bot.id,
-                            selectionClearTick = selectionClearTick,
-                            isFreeSelecting = freeSelectMessageId == msg.id,
-                            onExitFreeSelect = { clearTextSelection() },
-                            bubbleShape = bubbleShape,
-                            maxBubbleWidth = maxBubbleWidth,
-                            botBubbleColor = botBubbleColor,
-                            userBubbleColor = userBubbleColor,
-                            primaryText = primaryText,
-                            secondaryText = secondaryText,
-                            userTextColor = userTextColor,
-                            borderColor = borderColor,
-                            activeConnection = uiState.activeConnection,
-                            buildAttachmentUrl = buildAttachmentUrl,
-                            isSpeaking = speakingMessageId == msg.id,
-                            onStopSpeak = { voiceManager.stopSpeaking() },
-                            onOpenMessageMenu = { anchor ->
-                                clearTextSelection()
-                                if (msg.kind != "activity" && !msg.isDigestMessage() && msg.card == null) {
-                                    longPressAnchor = anchor
-                                    longPressedMessage = msg
-                                }
-                            },
-                            onTapReaction = { emoji ->
-                                performMausHaptic(view, hapticsEnabled, heavy = false)
-                                scope.launch {
-                                    onToggleReaction(msg.id, emoji).onFailure {
-                                        Toast.makeText(context, it.message ?: "表情失败", Toast.LENGTH_SHORT).show()
+                        is ChatFeedItem.SingleMessage -> {
+                            val msg = feedItem.message
+                            val olderMsg = (olderItem as? ChatFeedItem.SingleMessage)?.message
+                            val newerMsg = (newerItem as? ChatFeedItem.SingleMessage)?.message
+
+                            val groupWithPrev = !showDateHeader &&
+                                olderMsg != null &&
+                                olderMsg.role == msg.role &&
+                                olderMsg.kind == "text" &&
+                                msg.kind == "text" &&
+                                (curAt - (olderMsg.at ?: 0L)) in 0L..120_000L
+
+                            val groupWithNext = newerMsg != null &&
+                                newerMsg.role == msg.role &&
+                                newerMsg.kind == "text" &&
+                                msg.kind == "text" &&
+                                ((newerMsg.at ?: 0L) - curAt) in 0L..120_000L
+
+                            val bottomTurnGap = if (!groupWithNext) 7.dp else 0.dp
+                            val bubbleShape = resolveGroupedBubbleShape(
+                                isUser = msg.role == "user",
+                                groupWithPrev = groupWithPrev,
+                                groupWithNext = groupWithNext
+                            )
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = bottomTurnGap)
+                            ) {
+                                if (showDateHeader) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = formatChatTimestamp(curAt),
+                                            color = secondaryText,
+                                            fontSize = 12.sp
+                                        )
                                     }
                                 }
-                            },
-                            onApproveCard = { allow, always ->
-                                performMausHaptic(view, hapticsEnabled, heavy = false)
-                                scope.launch {
-                                    onApproveCard(msg, allow, always).onFailure {
-                                        Toast.makeText(context, "审批失败：${it.message}", Toast.LENGTH_SHORT).show()
+
+                                MessageItemRow(
+                                    msg = msg,
+                                    currentBotId = bot.id,
+                                    isHighlighted = highlightedMessageId == msg.id,
+                                    selectionClearTick = selectionClearTick,
+                                    isFreeSelecting = freeSelectMessageId == msg.id,
+                                    onExitFreeSelect = { clearTextSelection() },
+                                    bubbleShape = bubbleShape,
+                                    maxBubbleWidth = maxBubbleWidth,
+                                    botBubbleColor = botBubbleColor,
+                                    userBubbleColor = userBubbleColor,
+                                    primaryText = primaryText,
+                                    secondaryText = secondaryText,
+                                    userTextColor = userTextColor,
+                                    borderColor = borderColor,
+                                    activeConnection = uiState.activeConnection,
+                                    buildAttachmentUrl = buildAttachmentUrl,
+                                    isSpeaking = speakingMessageId == msg.id,
+                                    onStopSpeak = { voiceManager.stopSpeaking() },
+                                    onRetryFailed = {
+                                        performMausHaptic(view, hapticsEnabled, heavy = false)
+                                        scope.launch {
+                                            onRetryFailedMessage(msg).onFailure {
+                                                Toast.makeText(context, "重发失败：${it.message}", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    },
+                                    onDeleteFailed = {
+                                        performMausHaptic(view, hapticsEnabled, heavy = false)
+                                        onDeleteFailedMessage(msg.id)
+                                    },
+                                    onOpenMessageMenu = { anchor ->
+                                        clearTextSelection()
+                                        if (msg.kind != "activity" && !msg.isDigestMessage() && msg.card == null) {
+                                            longPressAnchor = anchor
+                                            longPressedMessage = msg
+                                        }
+                                    },
+                                    onTapReaction = { emoji ->
+                                        performMausHaptic(view, hapticsEnabled, heavy = false)
+                                        scope.launch {
+                                            onToggleReaction(msg.id, emoji).onFailure {
+                                                Toast.makeText(context, it.message ?: "表情失败", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    },
+                                    onApproveCard = { allow, always ->
+                                        performMausHaptic(view, hapticsEnabled, heavy = false)
+                                        scope.launch {
+                                            onApproveCard(msg, allow, always).onFailure {
+                                                Toast.makeText(context, "审批失败：${it.message}", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    },
+                                    onAnswerQuestion = { ans ->
+                                        performMausHaptic(view, hapticsEnabled, heavy = false)
+                                        scope.launch {
+                                            onAnswerQuestion(msg, ans).onFailure {
+                                                Toast.makeText(context, "提交回答失败：${it.message}", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
                                     }
-                                }
-                            },
-                            onAnswerQuestion = { ans ->
-                                performMausHaptic(view, hapticsEnabled, heavy = false)
-                                scope.launch {
-                                    onAnswerQuestion(msg, ans).onFailure {
-                                        Toast.makeText(context, "提交回答失败：${it.message}", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
+                                )
                             }
-                        )
+                        }
                     }
                 }
+
+                if (reversedFeedItems.isNotEmpty()) {
+                    item(key = "history_loader_top") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            when {
+                                isLoadingOlder -> {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        CircularProgressIndicator(strokeWidth = 1.6.dp, color = secondaryText, modifier = Modifier.size(14.dp))
+                                        Text("加载更早消息...", color = secondaryText, fontSize = 12.sp)
+                                    }
+                                }
+                                loadOlderFailed -> {
+                                    val detail = loadOlderErrorDetail
+                                    Text(
+                                        text = if (detail != null) {
+                                            "加载失败（$detail），点此重试"
+                                        } else {
+                                            "加载更早消息失败，点此重试"
+                                        },
+                                        color = MausColors.AccentRed,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(MausDimens.RadiusPill))
+                                            .clickable {
+                                                loadOlderFailed = false
+                                                loadOlderErrorDetail = null
+                                                scope.launch {
+                                                    val res = onLoadOlder()
+                                                    loadOlderFailed = res.isFailure
+                                                    loadOlderErrorDetail = res.exceptionOrNull()?.message
+                                                        ?.trim()
+                                                        ?.takeIf { it.isNotBlank() }
+                                                        ?.take(48)
+                                                }
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                                    )
+                                }
+                                hasMoreHistory -> {
+                                    Text(
+                                        text = "上滑或点此加载更早消息",
+                                        color = secondaryText,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(MausDimens.RadiusPill))
+                                            .clickable {
+                                                loadOlderFailed = false
+                                                loadOlderErrorDetail = null
+                                                scope.launch {
+                                                    val res = onLoadOlder()
+                                                    loadOlderFailed = res.isFailure
+                                                    loadOlderErrorDetail = res.exceptionOrNull()?.message
+                                                        ?.trim()
+                                                        ?.takeIf { it.isNotBlank() }
+                                                        ?.take(48)
+                                                }
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                                    )
+                                }
+                                else -> {
+                                    Text("已加载全部历史消息", color = secondaryText.copy(alpha = 0.65f), fontSize = 11.5.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+                }
+
+                // Floating scroll-to-bottom button
+                ScrollToBottomFab(
+                    visible = showScrollToBottom,
+                    surfaceColor = surfaceColor,
+                    borderColor = borderColor,
+                    primaryText = primaryText,
+                    onClick = {
+                        performMausHaptic(view, hapticsEnabled, heavy = false)
+                        scope.launch { listState.animateScrollToItem(0) }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = MausDimens.ScreenHorizontal, bottom = 10.dp)
+                )
             }
 
             // Pending attachment chips + uploading indicator
@@ -664,7 +968,7 @@ fun ChatScreen(
                         }
                         BasicTextField(
                             value = inputText,
-                            onValueChange = { inputText = it },
+                            onValueChange = { updateDraftInput(it) },
                             maxLines = 5,
                             textStyle = TextStyle(
                                 color = primaryText,
@@ -724,7 +1028,7 @@ fun ChatScreen(
                                             val atts = pendingAttachments
                                             if (textToSend.isEmpty() && atts.isEmpty()) return@pressScaleClickable
                                             performMausHaptic(view, hapticsEnabled, heavy = false)
-                                            inputText = ""
+                                            updateDraftInput("")
                                             pendingAttachments = emptyList()
                                             scope.launch {
                                                 onSendMessage(textToSend, atts).onFailure {
@@ -837,7 +1141,7 @@ fun ChatScreen(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Surface(
                     shape = CircleShape,
@@ -862,8 +1166,15 @@ fun ChatScreen(
                     }
                 }
 
-                // Center Bot Capsule + Scrollable Model Menu below button
-                Box {
+                // Center Bot + Session Capsule (constrained with weight(1f) so right button never disappears)
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val allTasks = remember(bot) { bot.allTasksSorted() }
+                    val currentTask = allTasks.firstOrNull { it.threadId == threadId }
+                    val sessionSubtitle = currentTask?.takeIf { allTasks.size > 1 }?.displayTitle()
+
                     Surface(
                         shape = CircleShape,
                         color = headerPillBg,
@@ -875,15 +1186,15 @@ fun ChatScreen(
                             .onGloballyPositioned { coords ->
                                 val r = coords.boundsInWindow()
                                 val rect = IntRect(r.left.roundToInt(), r.top.roundToInt(), r.right.roundToInt(), r.bottom.roundToInt())
-                                if (rect != modelButtonBounds) modelButtonBounds = rect
+                                if (rect != centerPillBounds) centerPillBounds = rect
                             }
                             .pressScaleClickable {
                                 clearTextSelection()
-                                showModelMenu = true
+                                showSessionMenu = true
                             }
                     ) {
                         Row(
-                            modifier = Modifier.padding(start = 12.dp, end = 10.dp),
+                            modifier = Modifier.padding(start = 10.dp, end = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             BotMascotAvatar(
@@ -893,20 +1204,39 @@ fun ChatScreen(
                                 authToken = uiState.activeConnection?.token,
                                 isAlerting = uiState.pendingApprovals.any { it.botId == bot.id }
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = bot.name,
-                                color = primaryText,
-                                fontSize = 15.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Spacer(modifier = Modifier.width(7.dp))
+                            Column(
+                                modifier = Modifier.weight(1f, fill = false),
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    text = bot.name,
+                                    color = primaryText,
+                                    fontSize = if (sessionSubtitle != null) 13.5.sp else 15.sp,
+                                    lineHeight = if (sessionSubtitle != null) 16.sp else 18.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (!sessionSubtitle.isNullOrBlank()) {
+                                    Spacer(modifier = Modifier.height(1.dp))
+                                    Text(
+                                        text = sessionSubtitle,
+                                        color = secondaryText,
+                                        fontSize = 11.sp,
+                                        lineHeight = 13.sp,
+                                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                             if (bot.isRunning()) {
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Box(
                                     modifier = Modifier
-                                        .size(8.dp)
+                                        .size(7.dp)
                                         .clip(CircleShape)
                                         .background(MausColors.AccentGreen)
                                 )
@@ -914,76 +1244,62 @@ fun ChatScreen(
                             Spacer(modifier = Modifier.width(4.dp))
                             Icon(
                                 imageVector = Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = "切换模型",
+                                contentDescription = "切换会话",
                                 tint = secondaryText,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(17.dp)
                             )
                         }
                     }
 
-                    if (showModelMenu) {
-                        val models = uiState.availableModels
-                        val modelActions = when {
-                            isLoadingModels -> listOf(
-                                FloatingMenuAction(
-                                    icon = Icons.Outlined.Refresh,
-                                    label = "正在加载模型...",
-                                    tint = secondaryText,
-                                    onClick = {}
-                                )
-                            )
-                            models.isEmpty() -> listOf(
-                                FloatingMenuAction(
-                                    icon = Icons.Outlined.Refresh,
-                                    label = "暂无可选模型",
-                                    subtitle = "点此重新拉取模型列表",
-                                    tint = secondaryText,
-                                    onClick = {
-                                        scope.launch {
-                                            isLoadingModels = true
-                                            val loaded = runCatching { onRefreshModels() }.getOrDefault(emptyList())
-                                            isLoadingModels = false
-                                            if (loaded.isNotEmpty()) {
-                                                showModelMenu = true
-                                            } else {
-                                                Toast.makeText(context, "服务端暂未返回可用模型", Toast.LENGTH_SHORT).show()
+                    if (showSessionMenu) {
+                        val sessionActions = buildList {
+                            allTasks.forEach { task ->
+                                val tag = task.sourceTag()
+                                val unreadNote = if (task.unread == true) "未读" else null
+                                val sub = listOfNotNull(tag, unreadNote).joinToString(" · ").ifBlank { null }
+                                add(
+                                    FloatingMenuAction(
+                                        icon = Icons.Outlined.Forum,
+                                        label = task.displayTitle(),
+                                        subtitle = sub,
+                                        trailingChecked = task.threadId == threadId,
+                                        onClick = {
+                                            if (task.threadId != threadId) {
+                                                onSelectThread(task.threadId)
                                             }
                                         }
-                                    }
-                                )
-                            )
-                            else -> models.map { option ->
-                                val selected = bot.modelSelection?.model == option.model &&
-                                    (bot.modelSelection.instanceId == null || bot.modelSelection.instanceId == option.instanceId)
-                                FloatingMenuAction(
-                                    icon = null,
-                                    label = option.label.ifBlank { option.model },
-                                    subtitle = option.provider.ifBlank { null },
-                                    trailingChecked = selected,
-                                    onClick = {
-                                        scope.launch {
-                                            onSelectModel(option).onFailure {
-                                                Toast.makeText(context, "切换失败：${it.message}", Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-                                    }
+                                    )
                                 )
                             }
+                            add(
+                                FloatingMenuAction(
+                                    icon = Icons.Outlined.AddComment,
+                                    label = "新建独立会话",
+                                    sectionHeader = "操作",
+                                    onClick = {
+                                        scope.launch {
+                                            onCreateThread().onFailure {
+                                                Toast.makeText(context, "新建会话失败：${it.message}", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+                                )
+                            )
                         }
                         AnchoredDropPopup(
-                            anchorBounds = modelButtonBounds,
-                            onDismiss = { showModelMenu = false },
+                            anchorBounds = centerPillBounds,
+                            onDismiss = { showSessionMenu = false },
                             preferUpward = false,
                             horizontalAlign = AnchorHorizontalAlign.CENTER,
                             menuWidth = 240.dp,
-                            maxMenuHeight = 320.dp,
-                            headerTitle = "切换模型",
-                            actions = modelActions
+                            maxMenuHeight = 340.dp,
+                            headerTitle = "${bot.name} · 切换会话",
+                            actions = sessionActions
                         )
                     }
                 }
 
-                // Right Overflow Menu with clear 10dp breathing gap below top bar and unclipped continuous shadow
+                // Right Overflow Menu & Model Switcher (now anchored cleanly at END)
                 Box {
                     Surface(
                         shape = CircleShape,
@@ -1014,22 +1330,50 @@ fun ChatScreen(
                     }
 
                     if (showOverflowMenu) {
+                        val currentModelSel = bot.tasks?.firstOrNull { it.threadId == threadId }?.modelSelection
+                            ?: bot.modelSelection
+                        val currentModelName = uiState.availableModels.firstOrNull {
+                            it.model == currentModelSel?.model &&
+                                (currentModelSel.instanceId.isNullOrBlank() || it.instanceId == currentModelSel.instanceId)
+                        }?.label ?: currentModelSel?.label ?: currentModelSel?.model
+
                         AnchoredDropPopup(
                             anchorBounds = overflowButtonBounds,
                             onDismiss = { showOverflowMenu = false },
                             preferUpward = false,
                             horizontalAlign = AnchorHorizontalAlign.END,
-                            menuWidth = 198.dp,
+                            menuWidth = 208.dp,
                             actions = listOf(
+                                FloatingMenuAction(
+                                    icon = Icons.Outlined.AutoAwesome,
+                                    label = "切换模型",
+                                    subtitle = currentModelName?.takeIf { it.isNotBlank() },
+                                    onClick = { showModelMenu = true }
+                                ),
+                                FloatingMenuAction(
+                                    icon = Icons.Outlined.AddComment,
+                                    label = "新建会话",
+                                    onClick = {
+                                        scope.launch {
+                                            onCreateThread().onSuccess { newTid ->
+                                                if (!newTid.isNullOrBlank()) {
+                                                    Toast.makeText(context, "已创建并切换到新会话", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }.onFailure {
+                                                Toast.makeText(context, "新建会话失败：${it.message}", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+                                ),
+                                FloatingMenuAction(
+                                    icon = Icons.Outlined.Search,
+                                    label = "搜索聊天记录",
+                                    onClick = onOpenThreadSearch
+                                ),
                                 FloatingMenuAction(
                                     icon = Icons.Outlined.Tune,
                                     label = "机器人设置",
                                     onClick = onOpenBotSettings
-                                ),
-                                FloatingMenuAction(
-                                    icon = Icons.Outlined.AutoAwesome,
-                                    label = "切换模型",
-                                    onClick = { showModelMenu = true }
                                 ),
                                 FloatingMenuAction(
                                     icon = Icons.Outlined.PushPin,
@@ -1049,6 +1393,143 @@ fun ChatScreen(
                             )
                         )
                     }
+
+                    if (showModelMenu) {
+                        val currentThreadModel = bot.tasks?.firstOrNull { it.threadId == threadId }?.modelSelection
+                            ?: bot.modelSelection
+                        val (pinnedSelected, remainingModels) = orderModelsWithSelectedFirst(
+                            uiState.availableModels,
+                            currentThreadModel
+                        )
+                        val modelActions = when {
+                            isLoadingModels -> listOf(
+                                FloatingMenuAction(
+                                    icon = Icons.Outlined.Refresh,
+                                    label = "正在加载模型...",
+                                    tint = secondaryText,
+                                    onClick = {}
+                                )
+                            )
+                            pinnedSelected == null && remainingModels.isEmpty() -> listOf(
+                                FloatingMenuAction(
+                                    icon = Icons.Outlined.Refresh,
+                                    label = "暂无可选模型",
+                                    subtitle = "点此重新拉取模型列表",
+                                    tint = secondaryText,
+                                    onClick = {
+                                        scope.launch {
+                                            isLoadingModels = true
+                                            val loaded = runCatching { onRefreshModels() }.getOrDefault(emptyList())
+                                            isLoadingModels = false
+                                            if (loaded.isNotEmpty()) {
+                                                showModelMenu = true
+                                            } else {
+                                                Toast.makeText(context, "服务端暂未返回可用模型", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+                                )
+                            )
+                            else -> buildList {
+                                if (pinnedSelected != null) {
+                                    add(
+                                        FloatingMenuAction(
+                                            icon = null,
+                                            label = pinnedSelected.label.ifBlank { pinnedSelected.model },
+                                            subtitle = pinnedSelected.effectiveCategory(),
+                                            trailingChecked = true,
+                                            sectionHeader = "当前使用",
+                                            onClick = {
+                                                scope.launch {
+                                                    onSelectModel(pinnedSelected).onFailure {
+                                                        Toast.makeText(context, "切换失败：${it.message}", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                            }
+                                        )
+                                    )
+                                }
+                                var lastCategory: String? = null
+                                remainingModels.forEach { option ->
+                                    val category = option.effectiveCategory()
+                                    val header = if (category != lastCategory) {
+                                        lastCategory = category
+                                        if (option.available) category else "$category（未就绪）"
+                                    } else null
+                                    add(
+                                        FloatingMenuAction(
+                                            icon = null,
+                                            label = option.label.ifBlank { option.model },
+                                            subtitle = if (!option.available) "当前引擎不可用" else if (option.isDefault) "默认推荐" else null,
+                                            tint = if (option.available) null else secondaryText.copy(alpha = 0.65f),
+                                            trailingChecked = false,
+                                            sectionHeader = header,
+                                            onClick = {
+                                                scope.launch {
+                                                    onSelectModel(option).onSuccess {
+                                                        Toast.makeText(context, "已切换至 ${option.label.ifBlank { option.model }}", Toast.LENGTH_SHORT).show()
+                                                    }.onFailure {
+                                                        Toast.makeText(context, "切换失败：${it.message}", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                            }
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                        AnchoredDropPopup(
+                            anchorBounds = overflowButtonBounds,
+                            onDismiss = { showModelMenu = false },
+                            preferUpward = false,
+                            horizontalAlign = AnchorHorizontalAlign.END,
+                            menuWidth = 246.dp,
+                            maxMenuHeight = 360.dp,
+                            headerTitle = "切换模型",
+                            actions = modelActions
+                        )
+                    }
+                }
+            }
+
+            // Offline / Disconnected Connection Banner right below top bar
+            val showOfflineBanner = uiState.activeConnection != null &&
+                !uiState.activeConnection.isDemo &&
+                (uiState.connectionState == ConnectionState.DISCONNECTED ||
+                    uiState.connectionState == ConnectionState.ERROR)
+            AnimatedVisibility(visible = showOfflineBanner) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
+                        .clip(RoundedCornerShape(MausDimens.RadiusPill))
+                        .background(MausColors.AccentRed.copy(alpha = 0.14f))
+                        .clickable {
+                            scope.launch {
+                                onReconnect().onFailure {
+                                    Toast.makeText(context, "重连失败：${it.message}", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = uiState.statusMessage,
+                        color = MausColors.AccentRed,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "点此重连",
+                        color = MausColors.AccentRed,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
         }
@@ -1058,7 +1539,7 @@ fun ChatScreen(
     val targetMsg = longPressedMessage
     if (targetMsg != null) {
         val myReaction = targetMsg.reactions?.firstOrNull { it.by == "user" }?.emoji
-        val copyableText = sanitizeMessageText(targetMsg.text.orEmpty()).trim()
+        val copyableText = sanitizeMessageText(targetMsg.fallbackDisplayText()).trim()
         AnchoredMessageReactionMenu(
             anchorOffset = longPressAnchor,
             myReaction = myReaction,
@@ -1085,7 +1566,7 @@ fun ChatScreen(
                 val snippet = preview.take(40)
                 val suffix = if (preview.length > 40) "..." else ""
                 val prefix = "> $snippet$suffix\n"
-                inputText = if (inputText.isBlank()) prefix else "$prefix${inputText.trimStart()}"
+                updateDraftInput(if (inputText.isBlank()) prefix else "$prefix${inputText.trimStart()}")
             },
             onToggleSpeak = {
                 voiceManager.speak(
@@ -1155,6 +1636,7 @@ private fun TypingIndicatorBubble(
 private fun MessageItemRow(
     msg: WireMessage,
     currentBotId: String,
+    isHighlighted: Boolean,
     selectionClearTick: Int,
     isFreeSelecting: Boolean,
     onExitFreeSelect: () -> Unit,
@@ -1170,6 +1652,8 @@ private fun MessageItemRow(
     buildAttachmentUrl: (String) -> String?,
     isSpeaking: Boolean,
     onStopSpeak: () -> Unit,
+    onRetryFailed: () -> Unit,
+    onDeleteFailed: () -> Unit,
     onOpenMessageMenu: (IntOffset) -> Unit,
     onTapReaction: (String) -> Unit,
     onApproveCard: (allow: Boolean, alwaysAllow: Boolean) -> Unit,
@@ -1275,7 +1759,7 @@ private fun MessageItemRow(
         return
     }
 
-    val bodyText = sanitizeMessageText(msg.text.orEmpty()).trim()
+    val bodyText = sanitizeMessageText(msg.fallbackDisplayText()).trim()
     val attachments = msg.attachments.orEmpty()
     if (bodyText.isEmpty() && attachments.isEmpty()) return
 
@@ -1463,7 +1947,13 @@ private fun MessageItemRow(
                     .clip(bubbleShape)
                     .background(if (isUser) userBubbleColor else botBubbleColor)
                     .let { mod ->
-                        if (isFreeSelecting) {
+                        if (isHighlighted) {
+                            mod.border(
+                                width = 1.6.dp,
+                                color = MausColors.AccentBlue,
+                                shape = bubbleShape
+                            )
+                        } else if (isFreeSelecting) {
                             mod.border(
                                 width = 1.2.dp,
                                 color = if (isUser) userTextColor.copy(alpha = 0.48f) else primaryText.copy(alpha = 0.30f),
@@ -1547,12 +2037,57 @@ private fun MessageItemRow(
             }
 
             if (isUser && (msg.localPending || msg.localFailed)) {
-                Text(
-                    text = if (msg.localFailed) "发送失败" else "发送中...",
-                    color = if (msg.localFailed) MausColors.AccentRed else secondaryText,
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(top = 3.dp, end = 6.dp)
-                )
+                if (msg.localFailed) {
+                    Row(
+                        modifier = Modifier.padding(top = 4.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(MausDimens.RadiusPill))
+                                .background(MausColors.AccentRed.copy(alpha = 0.12f))
+                                .clickable(onClick = onRetryFailed)
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ErrorOutline,
+                                contentDescription = null,
+                                tint = MausColors.AccentRed,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "发送失败 · 点此重发",
+                                color = MausColors.AccentRed,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(MausDimens.RadiusPill))
+                                .background(botBubbleColor)
+                                .clickable(onClick = onDeleteFailed)
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "删除",
+                                color = secondaryText,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "发送中...",
+                        color = secondaryText,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(top = 3.dp, end = 6.dp)
+                    )
+                }
             }
         }
     }

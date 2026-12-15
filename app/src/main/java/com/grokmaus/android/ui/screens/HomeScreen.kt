@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,10 +15,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -32,8 +35,9 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AssignmentTurnedIn
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Search
@@ -53,8 +57,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -64,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grokmaus.android.data.AppUiState
 import com.grokmaus.android.data.WireBot
+import com.grokmaus.android.data.WireGroup
 import com.grokmaus.android.data.WireMessage
 import com.grokmaus.android.ui.components.AnchoredActionMenu
 import com.grokmaus.android.ui.components.BotMascotAvatar
@@ -87,6 +94,9 @@ fun HomeScreen(
     searchOpen: Boolean,
     onSearchOpenChange: (Boolean) -> Unit,
     onOpenBot: (WireBot) -> Unit,
+    onOpenGroup: (WireGroup) -> Unit,
+    onOpenTaskCenter: () -> Unit,
+    onOpenGlobalSearch: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenPairing: () -> Unit,
     onRefresh: () -> Unit,
@@ -138,7 +148,10 @@ fun HomeScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // Minimal Grok-style Top Bar (Clean circular user icon without status red dot)
+        // Minimal Grok-style Top Bar: User Settings (left) + Task Center & Search (right)
+        val taskBadgeCount = uiState.pendingApprovals.size +
+            uiState.routineRuns.count { it.isActive() }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -156,46 +169,68 @@ fun HomeScreen(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Person,
-                    contentDescription = "打开连接与防杀后台设置",
+                    contentDescription = "打开设置",
                     tint = primaryText,
                     modifier = Modifier.size(22.dp)
                 )
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(
-                    modifier = Modifier
-                        .size(MausDimens.TopFloatingBarHeight)
-                        .pressScaleClickable {
-                            val next = !searchOpen
-                            onSearchOpenChange(next)
-                            if (!next) searchQuery = ""
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(modifier = Modifier.size(MausDimens.TopFloatingBarHeight)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pressScaleClickable(onClick = onOpenTaskCenter)
+                            .clip(CircleShape)
+                            .background(softSurface),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AssignmentTurnedIn,
+                            contentDescription = "任务中心",
+                            tint = primaryText,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    if (taskBadgeCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = 2.dp, y = (-2).dp)
+                                .height(17.dp)
+                                .defaultMinSize(minWidth = 17.dp)
+                                .clip(CircleShape)
+                                .background(primaryText)
+                                .border(1.5.dp, surfaceColor, CircleShape)
+                                .padding(horizontal = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (taskBadgeCount > 9) "9+" else taskBadgeCount.toString(),
+                                color = surfaceColor,
+                                fontSize = 9.5.sp,
+                                lineHeight = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center,
+                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                            )
                         }
-                        .clip(CircleShape)
-                        .background(softSurface),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
-                        contentDescription = "搜索 Bot",
-                        tint = primaryText,
-                        modifier = Modifier.size(21.dp)
-                    )
+                    }
                 }
 
                 Box(
                     modifier = Modifier
                         .size(MausDimens.TopFloatingBarHeight)
-                        .pressScaleClickable(onClick = onOpenPairing)
+                        .pressScaleClickable(onClick = onOpenGlobalSearch)
                         .clip(CircleShape)
                         .background(softSurface),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = "配对新电脑",
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = "全文搜索",
                         tint = primaryText,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(21.dp)
                     )
                 }
             }
@@ -428,11 +463,19 @@ fun HomeScreen(
 
                     // Clean Borderless Conversation List with Finger-Anchored Context Menu
                     items(listBots, key = { it.id }) { bot ->
-                        val threadMsgs = uiState.messagesByThread[bot.effectiveThreadId()].orEmpty()
+                        val activeTid = uiState.activeThreadByBot[bot.id] ?: bot.effectiveThreadId()
+                        val threadMsgs = uiState.messagesByThread[activeTid].orEmpty()
                         val previewMsg = resolvePreviewMessage(threadMsgs, uiState.hideToolLogs)
-                        val previewText = buildPreviewText(bot, previewMsg)
+                        val draftText = uiState.draftsByThread[activeTid].orEmpty().trim()
+                        val previewText = if (draftText.isNotBlank()) {
+                            "[草稿] $draftText"
+                        } else {
+                            buildPreviewText(bot, previewMsg)
+                        }
                         val timestamp = previewMsg?.at ?: bot.latestTimestamp()
                         val hasPending = uiState.pendingApprovals.any { it.botId == bot.id }
+                        val hasTaskUnread = bot.tasks.orEmpty().any { it.unread == true }
+                        val sessionCount = bot.allTasksSorted().size
 
                         Row(
                             modifier = Modifier
@@ -453,9 +496,9 @@ fun HomeScreen(
                                 size = 48.dp,
                                 baseUrl = uiState.activeConnection?.baseUrl,
                                 authToken = uiState.activeConnection?.token,
-                                showUnreadDot = hasPending || bot.unread == true,
+                                showUnreadDot = hasPending || bot.unread == true || hasTaskUnread,
                                 isAlerting = hasPending,
-                                isNotifying = bot.unread == true && !hasPending
+                                isNotifying = (bot.unread == true || hasTaskUnread) && !hasPending
                             )
                             Spacer(modifier = Modifier.width(14.dp))
                             Column(modifier = Modifier.weight(1f)) {
@@ -483,12 +526,109 @@ fun HomeScreen(
                                 Spacer(modifier = Modifier.height(3.dp))
                                 Text(
                                     text = previewText,
-                                    color = if (hasPending) primaryText else secondaryText,
+                                    color = if (draftText.isNotBlank()) MausColors.AccentAmber else if (hasPending) primaryText else secondaryText,
                                     fontWeight = if (hasPending) FontWeight.Medium else FontWeight.Normal,
                                     fontSize = 14.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                if (sessionCount > 1 || hasTaskUnread) {
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    Text(
+                                        text = buildString {
+                                            if (sessionCount > 1) append("${sessionCount} 个会话")
+                                            if (hasTaskUnread) {
+                                                if (isNotEmpty()) append(" · ")
+                                                append("子会话有未读")
+                                            }
+                                        },
+                                        color = if (hasTaskUnread) MausColors.AccentBlue else secondaryText.copy(alpha = 0.78f),
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (uiState.groups.isNotEmpty()) {
+                        item(key = "groups_header") {
+                            Text(
+                                text = "频道与群聊",
+                                color = secondaryText,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(
+                                    start = MausDimens.ScreenHorizontal,
+                                    end = MausDimens.ScreenHorizontal,
+                                    top = 12.dp,
+                                    bottom = 4.dp
+                                )
+                            )
+                        }
+                        items(uiState.groups, key = { "grp_${it.id}" }) { group ->
+                            val grpMsgs = uiState.messagesByThread[group.threadId].orEmpty()
+                            val grpPreview = resolvePreviewMessage(grpMsgs, uiState.hideToolLogs)
+                            val grpText = grpPreview?.let {
+                                stripMarkdownForPreview(it.fallbackDisplayText()).ifBlank { "新动态" }
+                            } ?: group.description?.takeIf { it.isNotBlank() } ?: "点击查看频道对话"
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenGroup(group) }
+                                    .padding(horizontal = MausDimens.ScreenHorizontal, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(softSurface),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Forum,
+                                        contentDescription = null,
+                                        tint = primaryText,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(14.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = group.name.ifBlank { "未命名频道" },
+                                            color = primaryText,
+                                            fontSize = 15.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        val ts = grpPreview?.at ?: group.updatedAt ?: group.createdAt ?: 0L
+                                        if (ts > 0L) {
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = formatListTime(ts),
+                                                color = secondaryText,
+                                                fontSize = 12.sp
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    Text(
+                                        text = grpText,
+                                        color = if (group.unread == true) primaryText else secondaryText,
+                                        fontSize = 13.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
@@ -584,7 +724,7 @@ private fun buildPreviewText(bot: WireBot, msg: WireMessage?): String {
             "已处理：${stripMarkdownForPreview(card.answered ?: card.answeredText ?: "完成")}"
         }
     }
-    val txt = stripMarkdownForPreview(msg.text.orEmpty())
+    val txt = stripMarkdownForPreview(msg.fallbackDisplayText())
     if (txt.isNotBlank()) return txt
     val att = msg.attachments?.firstOrNull()
     if (att != null) {

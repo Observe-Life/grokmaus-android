@@ -25,6 +25,25 @@ object DemoDataProvider {
                 mascotBody = "cursor",
                 mascotExpression = "curious",
                 threadId = "thread_chief",
+                mainThreadId = "thread_chief",
+                tasks = listOf(
+                    WireTask(
+                        threadId = "thread_chief",
+                        title = "主对话",
+                        createdAt = now - 3_600_000L,
+                        updatedAt = now - 180_000L,
+                        pinned = true,
+                        sharedChat = true
+                    ),
+                    WireTask(
+                        threadId = "thread_chief_wechat",
+                        title = "微信推送同步",
+                        createdAt = now - 2_400_000L,
+                        updatedAt = now - 120_000L,
+                        unread = true,
+                        botApi = true
+                    )
+                ),
                 pinned = true,
                 chiefOfStaff = true,
                 unread = true,
@@ -197,9 +216,22 @@ object DemoDataProvider {
                     tool = WireTool(
                         name = "hex_query_metrics",
                         label = "已读取 Hex Q3 收入报表并生成图表",
+                        detail = "SELECT quarter, arr FROM metrics WHERE year = 2026",
                         status = "completed"
                     ),
                     at = now - 870_000L
+                ),
+                WireMessage(
+                    id = "m_c_tool_2",
+                    role = "bot",
+                    kind = "activity",
+                    tool = WireTool(
+                        name = "slides_update_deck",
+                        label = "更新 Q3 board deck v4",
+                        detail = "写入财务环比与人员编制柱状图",
+                        status = "completed"
+                    ),
+                    at = now - 865_000L
                 ),
                 WireMessage(
                     id = "m_c_3",
@@ -366,14 +398,108 @@ object DemoDataProvider {
                     text = "附近有 3 套新房源符合你的通勤和预算筛选条件。",
                     at = now - 180_000_000L
                 )
+            ),
+            "thread_chief_wechat" to listOf(
+                WireMessage(
+                    id = "m_cw_1",
+                    role = "user",
+                    kind = "text",
+                    text = "[微信消息] 下午两点评审改到三点半，顺便通知下团队。",
+                    at = now - 300_000L
+                ),
+                WireMessage(
+                    id = "m_cw_2",
+                    role = "bot",
+                    kind = "text",
+                    text = "已同步微信渠道消息：会议时间已为您调整至今天 15:30，并已草拟团队通知。",
+                    at = now - 120_000L
+                )
             )
         )
     }
 
     fun demoModels(): List<ModelOption> = listOf(
-        ModelOption("claude", "claude-sonnet-4-5", "Claude Sonnet 4.5", "Anthropic"),
-        ModelOption("claude", "claude-opus-4-1", "Claude Opus 4.1", "Anthropic"),
-        ModelOption("codex", "gpt-5.4", "GPT-5.4", "OpenAI"),
-        ModelOption("grok", "grok-4", "Grok 4", "xAI")
+        ModelOption("claude", "claude-sonnet-4-5", "Claude Sonnet 4.5", "Anthropic", "Claude", available = true, isDefault = true),
+        ModelOption("claude", "claude-opus-4-1", "Claude Opus 4.1", "Anthropic", "Claude", available = true),
+        ModelOption("codex", "gpt-5.4", "GPT-5.4", "OpenAI", "Codex", available = true, isDefault = true),
+        ModelOption("codex", "gpt-5.4-mini", "GPT-5.4 Mini", "OpenAI", "Codex", available = true),
+        ModelOption("gemini", "gemini-2.5-pro", "Gemini 2.5 Pro", "Google", "Gemini", available = true, isDefault = true),
+        ModelOption("grok", "grok-4", "Grok 4", "xAI", "Grok", available = true)
     )
+
+    fun demoRoutines(): List<WireRoutine> {
+        val now = System.currentTimeMillis()
+        return listOf(
+            WireRoutine(
+                id = "demo_routine_morning",
+                name = "晨间重要日程与邮件简报",
+                prompt = "汇总今天的所有会议日程与高优先级未读邮件，生成一段简洁中文简报。",
+                botId = "bot_chief",
+                enabled = true,
+                schedule = WireRoutineSchedule(type = "daily", time = "08:30", weekdays = listOf(1, 2, 3, 4, 5)),
+                updatedAt = now - 86_400_000L
+            ),
+            WireRoutine(
+                id = "demo_routine_invoice",
+                name = "供应商账单巡检",
+                prompt = "检查过去 24 小时新到财务发票并核对异常金额。",
+                botId = "bot_invoice",
+                enabled = true,
+                schedule = WireRoutineSchedule(type = "interval", everyMinutes = 120),
+                updatedAt = now - 43_200_000L
+            ),
+            WireRoutine(
+                id = "demo_routine_weekly",
+                name = "每周增长复盘",
+                prompt = "统计本周落地页 A/B 测试转化率变化并给下周建议。",
+                botId = "bot_growth",
+                enabled = false,
+                schedule = WireRoutineSchedule(type = "cron", cron = "0 18 * * 5"),
+                updatedAt = now - 172_800_000L
+            )
+        )
+    }
+
+    fun demoRoutineRuns(): List<WireRoutineRun> {
+        val now = System.currentTimeMillis()
+        return listOf(
+            WireRoutineRun(
+                id = "demo_run_1",
+                routineId = "demo_routine_morning",
+                routineName = "晨间重要日程与邮件简报",
+                target = "bot",
+                botId = "bot_chief",
+                scheduledFor = now - 3_600_000L,
+                status = "completed",
+                executionThreadId = "thread_chief",
+                startedAt = now - 3_600_000L,
+                finishedAt = now - 3_560_000L,
+                output = "已完成晨间简报并同步至 Chief of Staff 主对话"
+            ),
+            WireRoutineRun(
+                id = "demo_run_2",
+                routineId = "demo_routine_invoice",
+                routineName = "供应商账单巡检",
+                target = "bot",
+                botId = "bot_invoice",
+                scheduledFor = now - 120_000L,
+                status = "running",
+                executionThreadId = "thread_invoice",
+                startedAt = now - 120_000L
+            ),
+            WireRoutineRun(
+                id = "demo_run_3",
+                routineId = "demo_routine_weekly",
+                routineName = "每周增长复盘",
+                target = "bot",
+                botId = "bot_growth",
+                scheduledFor = now - 90_000_000L,
+                status = "failed",
+                executionThreadId = "thread_growth",
+                startedAt = now - 90_000_000L,
+                finishedAt = now - 89_950_000L,
+                error = "上游数据分析接口超时 (504 Gateway Timeout)"
+            )
+        )
+    }
 }

@@ -1,22 +1,32 @@
 package com.grokmaus.android
 
+import com.grokmaus.android.data.BotsResponse
 import com.grokmaus.android.data.DemoDataProvider
 import com.grokmaus.android.data.MausApiClient
 import com.grokmaus.android.data.MausJson
 import com.grokmaus.android.data.MausRepository
 import com.grokmaus.android.data.MessageReaction
+import com.grokmaus.android.data.ModelOption
+import com.grokmaus.android.data.ModelSelection
 import com.grokmaus.android.data.OFFICIAL_REACTIONS
 import com.grokmaus.android.data.PairingParser
+import com.grokmaus.android.data.RoutinesResponse
+import com.grokmaus.android.data.SearchResponse
 import com.grokmaus.android.data.ServerConnection
 import com.grokmaus.android.data.ServerEventFrame
 import com.grokmaus.android.data.VoiceOption
 import com.grokmaus.android.data.WireBot
 import com.grokmaus.android.data.WireMessage
+import com.grokmaus.android.data.WireTool
+import com.grokmaus.android.data.orderModelsWithSelectedFirst
 import com.grokmaus.android.ui.components.AnchorHorizontalAlign
+import com.grokmaus.android.ui.components.ChatFeedItem
 import com.grokmaus.android.ui.components.MascotAnimState
 import com.grokmaus.android.ui.components.MascotShape
 import com.grokmaus.android.ui.components.MdBlock
 import com.grokmaus.android.ui.components.OFFICIAL_MASCOT_BODIES
+import com.grokmaus.android.ui.components.TimelineStepStatus
+import com.grokmaus.android.ui.components.buildChatFeedItems
 import com.grokmaus.android.ui.components.buildOfficialFaceGeometry
 import com.grokmaus.android.ui.components.computeAnchoredDropPlacement
 import com.grokmaus.android.ui.components.computeFingerPopupPlacement
@@ -499,5 +509,332 @@ class ProtocolAndModelsTest {
         val afterReplyPatch = MausRepository.mergeUpsertMessage(afterUserUpsert + firstReply, patchedReply)
         assertEquals(2, afterReplyPatch.size)
         assertEquals("在的，有什么事要处理直接说就行。", afterReplyPatch[1].text)
+    }
+
+    @Test
+    fun upstreamNestedInstances_parseCategorizedAndSortedByAvailability() {
+        val payload = """
+            {
+              "instances": [
+                {
+                  "instanceId": "codex",
+                  "driverKind": "codex",
+                  "displayName": "Codex",
+                  "snapshot": { "state": "unavailable" },
+                  "models": {
+                    "default": "gpt-5.4",
+                    "options": [
+                      { "id": "gpt-5.4", "label": "GPT-5.4", "provider": "OpenAI" }
+                    ]
+                  }
+                },
+                {
+                  "instanceId": "claude",
+                  "driverKind": "claudeAgent",
+                  "displayName": "Claude",
+                  "snapshot": { "state": "available" },
+                  "models": {
+                    "default": "claude-sonnet-4-5",
+                    "options": [
+                      { "id": "claude-opus-4-1", "label": "Claude Opus 4.1", "provider": "Anthropic" },
+                      { "id": "claude-sonnet-4-5", "label": "Claude Sonnet 4.5", "provider": "Anthropic" }
+                    ]
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val options = MausApiClient.parseModelOptions(payload)
+        assertEquals(3, options.size)
+        // Available instance models sorted before unavailable ones
+        assertTrue(options[0].available)
+        assertEquals("Claude", options[0].effectiveCategory())
+        assertTrue(options[0].isDefault)
+        assertEquals("claude-sonnet-4-5", options[0].model)
+        assertFalse(options[2].available)
+        assertEquals("Codex", options[2].effectiveCategory())
+    }
+
+    @Test
+    fun botsResponse_withEmbeddedMessagesTasksAndGroups_andRoutinesSearchDecodeCleanly() {
+        val botsPayload = """
+            {
+              "bots": [
+                {
+                  "id": "b1",
+                  "name": "Chief",
+                  "threadId": "t_main",
+                  "hasMore": true,
+                  "tasks": [
+                    { "threadId": "t_main", "title": "主对话", "sharedChat": true, "pinned": true },
+                    { "threadId": "t_wx", "title": "微信消息", "botApi": true, "unread": true, "updatedAt": 5000 }
+                  ],
+                  "messages": [
+                    { "id": "m1", "role": "bot", "kind": "text", "text": "hello", "at": 1000 }
+                  ]
+                }
+              ],
+              "groups": [
+                {
+                  "id": "g1",
+                  "threadId": "tg_1",
+                  "name": "项目同步频道",
+                  "unread": true,
+                  "messages": [
+                    { "id": "gm1", "role": "bot", "kind": "text", "text": "频道消息", "at": 2000 }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val botsResp = MausJson.decodeFromString<BotsResponse>(botsPayload)
+        val bot = botsResp.bots!!.first()
+        assertEquals(1, bot.messages?.size)
+        assertEquals(true, bot.hasMore)
+        val tasks = bot.allTasksSorted()
+        assertEquals(2, tasks.size)
+        assertEquals("外部/API", tasks.first { it.threadId == "t_wx" }.sourceTag())
+        assertEquals("主对话", tasks.first { it.threadId == "t_main" }.sourceTag())
+        assertEquals("项目同步频道", botsResp.groups!!.first().name)
+
+        val routinesPayload = """
+            {
+              "routines": [
+                {
+                  "id": "r1",
+                  "name": "晨报",
+                  "prompt": "总结日程",
+                  "botId": "b1",
+                  "enabled": true,
+                  "schedule": { "type": "daily", "time": "09:00", "weekdays": [1,2,3,4,5] }
+                }
+              ],
+              "runs": [
+                {
+                  "id": "run1",
+                  "routineId": "r1",
+                  "routineName": "晨报",
+                  "botId": "b1",
+                  "scheduledFor": 1000,
+                  "status": "running",
+                  "executionThreadId": "t_run1"
+                }
+              ]
+            }
+        """.trimIndent()
+        val routinesResp = MausJson.decodeFromString<RoutinesResponse>(routinesPayload)
+        assertEquals("工作日 09:00", routinesResp.routines!!.first().schedule.describeLabel())
+        assertTrue(routinesResp.runs!!.first().isActive())
+
+        val searchPayload = """
+            {
+              "hits": [
+                {
+                  "threadId": "t_wx",
+                  "messageId": "m9",
+                  "at": 3000,
+                  "role": "user",
+                  "kind": "text",
+                  "snippet": "下午三点半开会",
+                  "matchStart": 2,
+                  "matchLength": 3,
+                  "botId": "b1",
+                  "name": "Chief",
+                  "task": "微信消息",
+                  "onActivePath": true
+                }
+              ]
+            }
+        """.trimIndent()
+        val searchResp = MausJson.decodeFromString<SearchResponse>(searchPayload)
+        assertEquals("微信消息", searchResp.hits!!.first().task)
+    }
+
+    @Test
+    fun executionTimeline_groupsConsecutiveToolsAndRespectsHideToolLogs() {
+        val raw = listOf(
+            WireMessage(id = "u1", role = "user", kind = "text", text = "帮我查一下报表", at = 100L),
+            WireMessage(
+                id = "a1",
+                role = "bot",
+                kind = "activity",
+                tool = WireTool(name = "query_db", label = "查询数据库", status = "completed"),
+                at = 200L
+            ),
+            WireMessage(
+                id = "a2",
+                role = "bot",
+                kind = "activity",
+                tool = WireTool(name = "render_chart", label = "生成图表", status = "running"),
+                at = 300L
+            ),
+            WireMessage(
+                id = "d1",
+                role = "bot",
+                kind = "digest",
+                text = "[digest] · tools: query_db ×1 · reply: 报表已生成。",
+                at = 350L
+            ),
+            WireMessage(id = "b1", role = "bot", kind = "text", text = "报表已生成。", at = 400L)
+        )
+
+        // When running step exists, timeline stays visible even if hideToolLogs = true
+        val feedWithHide = buildChatFeedItems(raw, hideToolLogs = true)
+        assertEquals(3, feedWithHide.size)
+        val timelineRunning = feedWithHide[1] as ChatFeedItem.ExecutionTimelineItem
+        assertTrue(timelineRunning.isRunning)
+        assertEquals(2, timelineRunning.steps.size)
+        assertEquals(TimelineStepStatus.DONE, timelineRunning.steps[0].status)
+        assertEquals(TimelineStepStatus.RUNNING, timelineRunning.steps[1].status)
+
+        // Once completed, hideToolLogs = true hides completed timeline while hideToolLogs = false keeps it
+        val completedRaw = raw.map { m ->
+            if (m.id == "a2") m.copy(tool = m.tool?.copy(status = "completed")) else m
+        }
+        val completedHidden = buildChatFeedItems(completedRaw, hideToolLogs = true)
+        assertEquals(2, completedHidden.size)
+        val completedShown = buildChatFeedItems(completedRaw, hideToolLogs = false)
+        assertEquals(3, completedShown.size)
+        assertFalse((completedShown[1] as ChatFeedItem.ExecutionTimelineItem).isRunning)
+    }
+
+    @Test
+    fun orderModelsWithSelectedFirst_pinsSelectedWithoutDuplicationAndHandlesFallback() {
+        val models = listOf(
+            ModelOption("claude", "claude-sonnet-4-5", "Claude Sonnet 4.5", "Anthropic", "Claude"),
+            ModelOption("codex", "gpt-5.4", "GPT-5.4", "OpenAI", "Codex"),
+            ModelOption("gemini", "gemini-2.5-pro", "Gemini 2.5 Pro", "Google", "Gemini")
+        )
+        val (pinned, rest) = orderModelsWithSelectedFirst(
+            models,
+            ModelSelection(instanceId = "codex", model = "gpt-5.4")
+        )
+        assertNotNull(pinned)
+        assertEquals("gpt-5.4", pinned!!.model)
+        assertEquals(2, rest.size)
+        assertFalse(rest.any { it.model == "gpt-5.4" })
+
+        val (fallbackPinned, allRest) = orderModelsWithSelectedFirst(
+            models,
+            ModelSelection(instanceId = "grok", model = "grok-4", label = "Grok 4", provider = "xAI")
+        )
+        assertNotNull(fallbackPinned)
+        assertEquals("Grok 4", fallbackPinned!!.label)
+        assertEquals(3, allRest.size)
+    }
+
+    @Test
+    fun parseThreadMessagesResponse_handlesObjectStoppedByAndMalformedRowResiliently() {
+        val payload = """
+            {
+              "messages": [
+                {
+                  "id": "m1",
+                  "role": "bot",
+                  "kind": "text",
+                  "at": 1000,
+                  "stoppedBy": { "name": "Alice", "id": "u1" },
+                  "comm": { "withName": "Planner" },
+                  "inbox": true
+                },
+                {
+                  "id": "m2",
+                  "role": "bot",
+                  "kind": "options",
+                  "text": "Fallback text",
+                  "at": 2000,
+                  "card": "invalid_not_an_object"
+                },
+                {
+                  "id": "m3",
+                  "role": "user",
+                  "kind": "text",
+                  "text": "Normal line",
+                  "at": 3000
+                }
+              ],
+              "hasMore": true,
+              "activeLeafId": "m3"
+            }
+        """.trimIndent()
+
+        val resp = MausApiClient.parseThreadMessagesResponse(payload)
+        assertEquals(true, resp.hasMore)
+        assertEquals("m3", resp.activeLeafId)
+        val msgs = resp.messages
+        assertNotNull(msgs)
+        assertEquals(3, msgs!!.size)
+        assertEquals("m1", msgs[0].id)
+        assertEquals("协作消息 · Planner", msgs[0].fallbackDisplayText())
+        assertEquals("m2", msgs[1].id)
+        assertEquals("Fallback text", msgs[1].text)
+        assertEquals("m3", msgs[2].id)
+        assertEquals("Normal line", msgs[2].text)
+    }
+
+    @Test
+    fun applyRuntimeEventToSteps_tracksLiveChecklistLifecycleCleanly() {
+        var steps = MausRepository.applyRuntimeEventToSteps(
+            existing = listOf(
+                com.grokmaus.android.ui.components.TimelineStep("old", "旧步骤", "", TimelineStepStatus.DONE, 100L)
+            ),
+            event = buildJsonObject { put("type", "turn.started") }
+        )!!
+        assertTrue(steps.isEmpty())
+
+        steps = MausRepository.applyRuntimeEventToSteps(
+            existing = steps,
+            event = buildJsonObject {
+                put("type", "item.started")
+                put("itemType", "tool")
+                put("itemId", "call_1")
+                put("title", "读取配置文件")
+                put("summary", "config.json")
+            },
+            nowMs = 200L
+        )!!
+        assertEquals(1, steps.size)
+        assertEquals(TimelineStepStatus.RUNNING, steps[0].status)
+        assertEquals("读取配置文件", steps[0].title)
+
+        steps = MausRepository.applyRuntimeEventToSteps(
+            existing = steps,
+            event = buildJsonObject {
+                put("type", "turn.progress")
+                put("activity", "read")
+                put("itemId", "call_1")
+                put("target", "读取 config.json")
+                put("detail", "app/config.json")
+            },
+            nowMs = 250L
+        )!!
+        assertEquals(1, steps.size)
+        assertEquals("读取 config.json", steps[0].title)
+        assertEquals("app/config.json", steps[0].detail)
+
+        steps = MausRepository.applyRuntimeEventToSteps(
+            existing = steps,
+            event = buildJsonObject {
+                put("type", "item.completed")
+                put("itemType", "tool")
+                put("itemId", "call_1")
+                put("ok", true)
+            },
+            nowMs = 300L
+        )!!
+        assertEquals(TimelineStepStatus.DONE, steps[0].status)
+
+        steps = MausRepository.applyRuntimeEventToSteps(
+            existing = steps + com.grokmaus.android.ui.components.TimelineStep("call_2", "执行构建", "", TimelineStepStatus.RUNNING, 350L),
+            event = buildJsonObject {
+                put("type", "turn.completed")
+                put("ok", true)
+            },
+            nowMs = 400L
+        )!!
+        assertEquals(2, steps.size)
+        assertTrue(steps.all { it.status == TimelineStepStatus.DONE })
     }
 }

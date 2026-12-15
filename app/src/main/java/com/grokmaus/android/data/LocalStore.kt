@@ -85,6 +85,46 @@ class LocalStore(context: Context) {
         prefs.edit().putStringSet(KEY_NOTIFIED_KEYS, current).apply()
     }
 
+    fun loadDrafts(): Map<String, String> {
+        val raw = prefs.getString(KEY_DRAFTS, null) ?: return emptyMap()
+        return runCatching {
+            MausJson.decodeFromString<Map<String, String>>(raw)
+        }.getOrDefault(emptyMap())
+    }
+
+    fun saveDraft(threadId: String, text: String) {
+        if (threadId.isBlank()) return
+        val current = loadDrafts().toMutableMap()
+        if (text.isBlank()) {
+            current.remove(threadId)
+        } else {
+            if (current.size > 80 && !current.containsKey(threadId)) {
+                val oldestKey = current.keys.firstOrNull()
+                if (oldestKey != null) current.remove(oldestKey)
+            }
+            current[threadId] = text
+        }
+        prefs.edit().putString(KEY_DRAFTS, MausJson.encodeToString(current)).apply()
+    }
+
+    fun getChatFontScale(): ChatFontScale =
+        ChatFontScale.fromKey(prefs.getString(KEY_CHAT_FONT_SCALE, null))
+
+    fun setChatFontScale(scale: ChatFontScale) {
+        prefs.edit().putString(KEY_CHAT_FONT_SCALE, scale.name).apply()
+    }
+
+    fun loadNotificationPrefs(): NotificationPreferences {
+        val raw = prefs.getString(KEY_NOTIFICATION_PREFS, null) ?: return NotificationPreferences()
+        return runCatching {
+            MausJson.decodeFromString<NotificationPreferences>(raw)
+        }.getOrDefault(NotificationPreferences())
+    }
+
+    fun saveNotificationPrefs(value: NotificationPreferences) {
+        prefs.edit().putString(KEY_NOTIFICATION_PREFS, MausJson.encodeToString(value)).apply()
+    }
+
     companion object {
         private const val KEY_CONNECTIONS = "connections"
         private const val KEY_ACTIVE_CONN_ID = "active_connection_id"
@@ -95,5 +135,8 @@ class LocalStore(context: Context) {
         private const val KEY_AUTO_SPEAK_REPLIES = "auto_speak_replies"
         private const val KEY_HAPTICS_ENABLED = "haptics_enabled"
         private const val KEY_NOTIFIED_KEYS = "notified_keys"
+        private const val KEY_DRAFTS = "thread_drafts"
+        private const val KEY_CHAT_FONT_SCALE = "chat_font_scale"
+        private const val KEY_NOTIFICATION_PREFS = "notification_prefs"
     }
 }

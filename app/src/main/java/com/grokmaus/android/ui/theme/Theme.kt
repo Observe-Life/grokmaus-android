@@ -17,6 +17,8 @@ object MausColors {
     val TextSecondaryLight = Color(0xFF8E8E93)
     val BorderLight = Color(0xFFEAEAEF)
     val StarBadge = Color(0xFFF59E0B)
+    val AccentAmber = Color(0xFFF59E0B)
+    val AccentBlue = Color(0xFF007AFF)
     val AccentGreen = Color(0xFF10B981)
     val AccentRed = Color(0xFFEF4444)
 

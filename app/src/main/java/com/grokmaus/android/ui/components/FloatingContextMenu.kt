@@ -80,6 +80,7 @@ data class FloatingMenuAction(
     val tint: Color? = null,
     val subtitle: String? = null,
     val trailingChecked: Boolean? = null,
+    val sectionHeader: String? = null,
     val onClick: () -> Unit
 )
 
@@ -569,7 +570,23 @@ private fun MenuActionColumn(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            actions.forEach { action ->
+            actions.forEachIndexed { idx, action ->
+                if (!action.sectionHeader.isNullOrBlank()) {
+                    Text(
+                        text = action.sectionHeader,
+                        color = secondaryText.copy(alpha = 0.85f),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(
+                            start = 12.dp,
+                            end = 12.dp,
+                            top = if (idx == 0) 4.dp else 10.dp,
+                            bottom = 2.dp
+                        )
+                    )
+                }
                 val isSelected = action.trailingChecked == true
                 Row(
                     modifier = Modifier

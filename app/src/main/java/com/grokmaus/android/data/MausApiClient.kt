@@ -92,18 +92,222 @@ class MausApiClient {
         conn: ServerConnection,
         threadId: String,
         limit: Int = 50,
-        before: String? = null
+        before: String? = null,
+        around: String? = null
     ): Result<ThreadMessagesResponse> = withContext(Dispatchers.IO) {
         runCatching {
             val enc = encodeSegment(threadId)
             val query = buildString {
                 append("?limit=$limit")
                 if (!before.isNullOrBlank()) append("&before=${encodeSegment(before)}")
+                else if (!around.isNullOrBlank()) append("&around=${encodeSegment(around)}")
             }
             val req = authedBuilder(conn, "/api/threads/$enc/messages$query").get().build()
+            httpClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw ApiException(resp.code, extractErrorMessage(body) ?: "请求失败 (${resp.code})")
+                }
+                parseThreadMessagesResponse(body)
+            }
+        }
+    }
+
+    suspend fun createBotTask(
+        conn: ServerConnection,
+        botId: String,
+        title: String? = null
+    ): Result<WireBot?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = buildJsonObject {
+                put("select", true)
+            }.toString()
+            val req = authedBuilder(conn, "/api/bots/${encodeSegment(botId)}/tasks")
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+            var updatedBot: WireBot? = null
+            var createdThreadId: String? = null
+            httpClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw ApiException(resp.code, extractErrorMessage(body) ?: "新建会话失败 (${resp.code})")
+                }
+                if (body.isNotBlank()) {
+                    val obj = runCatching { MausJson.parseToJsonElement(body).jsonObject }.getOrNull()
+                    obj?.get("bot")?.let { botEl ->
+                        updatedBot = runCatching { MausJson.decodeFromJsonElement(WireBot.serializer(), botEl) }.getOrNull()
+                    }
+                    createdThreadId = (obj?.get("task") as? JsonObject)?.get("threadId")?.jsonPrimitive?.content
+                        ?: updatedBot?.threadId
+                }
+            }
+            val cleanTitle = title?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanTitle != null && !createdThreadId.isNullOrBlank()) {
+                val renamePayload = buildJsonObject { put("title", cleanTitle) }.toString()
+                val renameReq = authedBuilder(conn, "/api/bots/${encodeSegment(botId)}/tasks/${encodeSegment(createdThreadId!!)}")
+                    .patch(renamePayload.toRequestBody(jsonMedia))
+                    .build()
+                runCatching {
+                    httpClient.newCall(renameReq).execute().use { r ->
+                        val b = r.body?.string().orEmpty()
+                        if (r.isSuccessful && b.isNotBlank()) {
+                            val o = MausJson.parseToJsonElement(b).jsonObject
+                            o["bot"]?.let { updatedBot = MausJson.decodeFromJsonElement(WireBot.serializer(), it) }
+                        }
+                    }
+                }
+            }
+            updatedBot
+        }
+    }
+
+    suspend fun selectBotTask(
+        conn: ServerConnection,
+        botId: String,
+        threadId: String
+    ): Result<WireBot?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = authedBuilder(conn, "/api/bots/${encodeSegment(botId)}/tasks/${encodeSegment(threadId)}")
+                .post("{}".toRequestBody(jsonMedia))
+                .build()
+            executePatchBot(req)
+        }
+    }
+
+    suspend fun sendGroupMessage(
+        conn: ServerConnection,
+        groupId: String,
+        threadId: String,
+        text: String,
+        sendId: String,
+        attachments: List<WireAttachment> = emptyList()
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = buildJsonObject {
+                put("threadId", threadId)
+                put("text", text)
+                put("sendId", sendId)
+                if (attachments.isNotEmpty()) {
+                    put("attachments", MausJson.parseToJsonElement(MausJson.encodeToString(attachments)))
+                }
+            }.toString()
+            val req = authedBuilder(conn, "/api/groups/${encodeSegment(groupId)}/messages")
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+            executeUnit(req)
+        }
+    }
+
+    suspend fun searchMessages(
+        conn: ServerConnection,
+        query: String,
+        limit: Int = 40,
+        threadId: String? = null
+    ): Result<List<SearchHit>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val qEnc = encodeSegment(query)
+            val path = buildString {
+                append("/api/search?q=$qEnc&limit=$limit")
+                if (!threadId.isNullOrBlank()) append("&threadId=${encodeSegment(threadId)}")
+            }
+            val req = authedBuilder(conn, path).get().build()
+            val resp: SearchResponse = executeJson(req)
+            resp.hits.orEmpty()
+        }
+    }
+
+    suspend fun fetchRoutines(conn: ServerConnection): Result<RoutinesResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = authedBuilder(conn, "/api/routines").get().build()
             executeJson(req)
         }
     }
+
+    suspend fun createRoutine(conn: ServerConnection, payload: JsonObject): Result<WireRoutine?> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val req = authedBuilder(conn, "/api/routines")
+                    .post(payload.toString().toRequestBody(jsonMedia))
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        throw ApiException(resp.code, extractErrorMessage(body) ?: "创建定时任务失败 (${resp.code})")
+                    }
+                    runCatching {
+                        val obj = MausJson.parseToJsonElement(body).jsonObject
+                        obj["routine"]?.let { MausJson.decodeFromJsonElement(WireRoutine.serializer(), it) }
+                    }.getOrNull()
+                }
+            }
+        }
+
+    suspend fun patchRoutine(conn: ServerConnection, routineId: String, payload: JsonObject): Result<WireRoutine?> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val req = authedBuilder(conn, "/api/routines/${encodeSegment(routineId)}")
+                    .patch(payload.toString().toRequestBody(jsonMedia))
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        throw ApiException(resp.code, extractErrorMessage(body) ?: "更新定时任务失败 (${resp.code})")
+                    }
+                    runCatching {
+                        val obj = MausJson.parseToJsonElement(body).jsonObject
+                        obj["routine"]?.let { MausJson.decodeFromJsonElement(WireRoutine.serializer(), it) }
+                    }.getOrNull()
+                }
+            }
+        }
+
+    suspend fun deleteRoutine(conn: ServerConnection, routineId: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val req = authedBuilder(conn, "/api/routines/${encodeSegment(routineId)}")
+                    .delete()
+                    .build()
+                executeUnit(req)
+            }
+        }
+
+    suspend fun runRoutineNow(conn: ServerConnection, routineId: String): Result<WireRoutineRun?> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val req = authedBuilder(conn, "/api/routines/${encodeSegment(routineId)}/run")
+                    .post("{}".toRequestBody(jsonMedia))
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        throw ApiException(resp.code, extractErrorMessage(body) ?: "运行定时任务失败 (${resp.code})")
+                    }
+                    runCatching {
+                        val obj = MausJson.parseToJsonElement(body).jsonObject
+                        obj["run"]?.let { MausJson.decodeFromJsonElement(WireRoutineRun.serializer(), it) }
+                    }.getOrNull()
+                }
+            }
+        }
+
+    suspend fun cancelRoutineRun(conn: ServerConnection, runId: String): Result<WireRoutineRun?> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val req = authedBuilder(conn, "/api/routine-runs/${encodeSegment(runId)}/cancel")
+                    .post("{}".toRequestBody(jsonMedia))
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        throw ApiException(resp.code, extractErrorMessage(body) ?: "停止运行失败 (${resp.code})")
+                    }
+                    runCatching {
+                        val obj = MausJson.parseToJsonElement(body).jsonObject
+                        obj["run"]?.let { MausJson.decodeFromJsonElement(WireRoutineRun.serializer(), it) }
+                    }.getOrNull()
+                }
+            }
+        }
 
     suspend fun sendMessage(
         conn: ServerConnection,
@@ -303,31 +507,61 @@ class MausApiClient {
         botId: String,
         threadId: String,
         selection: ModelOption
-    ): Result<Unit> = withContext(Dispatchers.IO) {
+    ): Result<WireBot?> = withContext(Dispatchers.IO) {
         runCatching {
-            val payload = buildJsonObject {
-                put("threadId", threadId)
-                put("modelSelection", buildJsonObject {
-                    put("instanceId", selection.instanceId)
-                    put("model", selection.model)
-                    if (selection.label.isNotBlank()) put("label", selection.label)
-                    if (selection.provider.isNotBlank()) put("provider", selection.provider)
-                })
-            }.toString()
-            val patchReq = authedBuilder(conn, "/api/bots/${encodeSegment(botId)}/model")
-                .patch(payload.toRequestBody(jsonMedia))
-                .build()
-            httpClient.newCall(patchReq).execute().use { resp ->
-                if (resp.isSuccessful) return@runCatching
-                if (resp.code == 404 || resp.code == 405) {
-                    val postReq = authedBuilder(conn, "/api/bots/${encodeSegment(botId)}/model")
-                        .post(payload.toRequestBody(jsonMedia))
-                        .build()
-                    executeUnit(postReq)
-                    return@runCatching
+            val modelSelectionObj = buildJsonObject {
+                if (selection.instanceId.isNotBlank()) put("instanceId", selection.instanceId)
+                put("model", selection.model)
+            }
+            // Primary route matching upstream OpenMausBot: PATCH /api/bots/:id/tasks/:threadId
+            if (threadId.isNotBlank()) {
+                val taskPayload = buildJsonObject {
+                    put("modelSelection", modelSelectionObj)
+                    put("updateBotDefault", true)
+                }.toString()
+                val taskReq = authedBuilder(conn, "/api/bots/${encodeSegment(botId)}/tasks/${encodeSegment(threadId)}")
+                    .patch(taskPayload.toRequestBody(jsonMedia))
+                    .build()
+                var taskErr: ApiException? = null
+                httpClient.newCall(taskReq).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful) {
+                        val botEl = runCatching { MausJson.parseToJsonElement(body).jsonObject["bot"] }.getOrNull()
+                        return@runCatching botEl?.let { runCatching { MausJson.decodeFromJsonElement(WireBot.serializer(), it) }.getOrNull() }
+                    }
+                    taskErr = ApiException(resp.code, extractErrorMessage(body) ?: "切换会话模型失败 (${resp.code})")
+                    // Only fall back to bot patch when task route is inapplicable (404/405/400)
+                    if (resp.code != 404 && resp.code != 405 && resp.code != 400) {
+                        throw taskErr!!
+                    }
                 }
+            }
+
+            // Secondary route: PATCH /api/bots/:id
+            val botPayload = buildJsonObject {
+                put("modelSelection", modelSelectionObj)
+            }.toString()
+            val botReq = authedBuilder(conn, "/api/bots/${encodeSegment(botId)}")
+                .patch(botPayload.toRequestBody(jsonMedia))
+                .build()
+            httpClient.newCall(botReq).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
-                throw ApiException(resp.code, extractErrorMessage(body) ?: "切换模型失败")
+                if (resp.isSuccessful) {
+                    val botEl = runCatching { MausJson.parseToJsonElement(body).jsonObject["bot"] }.getOrNull()
+                    return@runCatching botEl?.let { runCatching { MausJson.decodeFromJsonElement(WireBot.serializer(), it) }.getOrNull() }
+                }
+                // Legacy fallback for custom forks
+                if (resp.code == 404 || resp.code == 405) {
+                    val legacyReq = authedBuilder(conn, "/api/bots/${encodeSegment(botId)}/model")
+                        .patch(botPayload.toRequestBody(jsonMedia))
+                        .build()
+                    httpClient.newCall(legacyReq).execute().use { legacyResp ->
+                        val legacyBody = legacyResp.body?.string().orEmpty()
+                        if (legacyResp.isSuccessful) return@runCatching null
+                        throw ApiException(legacyResp.code, extractErrorMessage(legacyBody) ?: "切换模型失败 (${legacyResp.code})")
+                    }
+                }
+                throw ApiException(resp.code, extractErrorMessage(body) ?: "切换模型失败 (${resp.code})")
             }
         }
     }
@@ -562,6 +796,19 @@ class MausApiClient {
             return ""
         }
 
+        private fun friendlyEngineLabel(raw: String): String {
+            return when (raw.lowercase()) {
+                "claudeagent", "claude" -> "Claude"
+                "codex" -> "Codex"
+                "gemini" -> "Gemini"
+                "grok", "grokbuild" -> "Grok"
+                "opencode" -> "OpenCode"
+                "ollama" -> "Ollama"
+                "openrouter" -> "OpenRouter"
+                else -> raw
+            }
+        }
+
         private fun deduplicateModels(list: List<ModelOption>): List<ModelOption> {
             val seen = HashSet<String>()
             val out = mutableListOf<ModelOption>()
@@ -572,19 +819,41 @@ class MausApiClient {
                     out.add(item)
                 }
             }
-            return out
+            return out.sortedWith(
+                compareByDescending<ModelOption> { it.available }
+                    .thenBy { it.effectiveCategory().lowercase() }
+                    .thenByDescending { it.isDefault }
+            )
         }
 
         internal fun parseModelOptions(body: String): List<ModelOption> {
             if (body.isBlank()) return emptyList()
             val result = mutableListOf<ModelOption>()
 
-            fun addModelElement(el: JsonElement, defaultInstId: String, defaultProvider: String) {
+            fun addModelElement(
+                el: JsonElement,
+                defaultInstId: String,
+                defaultProvider: String,
+                defaultGroupLabel: String = "",
+                available: Boolean = true,
+                defaultModelId: String = ""
+            ) {
                 when (el) {
                     is JsonPrimitive -> {
                         val modelId = el.content
                         if (modelId.isNotBlank() && !modelId.equals("null", ignoreCase = true)) {
-                            result.add(ModelOption(defaultInstId, modelId, modelId, defaultProvider))
+                            val group = defaultGroupLabel.ifBlank { defaultProvider.ifBlank { friendlyEngineLabel(defaultInstId) } }
+                            result.add(
+                                ModelOption(
+                                    instanceId = defaultInstId,
+                                    model = modelId,
+                                    label = modelId,
+                                    provider = defaultProvider,
+                                    groupLabel = group,
+                                    available = available,
+                                    isDefault = defaultModelId.isNotBlank() && modelId == defaultModelId
+                                )
+                            )
                         }
                     }
                     is JsonObject -> {
@@ -592,29 +861,70 @@ class MausApiClient {
                         if (modelId.isNotBlank()) {
                             val instId = el.firstStr("instanceId", "instance").ifBlank { defaultInstId }
                             val label = el.firstStr("label", "displayName", "name", "title").ifBlank { modelId }
-                            val provider = el.firstStr("provider", "driver", "engine").ifBlank { defaultProvider }
-                            result.add(ModelOption(instId, modelId, label, provider))
+                            val optionProvider = el.firstStr("provider", "driver", "engine")
+                            val provider = optionProvider.ifBlank { defaultProvider }
+                            val group = defaultGroupLabel.ifBlank {
+                                optionProvider.ifBlank { defaultProvider.ifBlank { friendlyEngineLabel(instId) } }
+                            }
+                            result.add(
+                                ModelOption(
+                                    instanceId = instId,
+                                    model = modelId,
+                                    label = label,
+                                    provider = provider,
+                                    groupLabel = group,
+                                    available = available,
+                                    isDefault = defaultModelId.isNotBlank() && modelId == defaultModelId
+                                )
+                            )
                         }
                     }
                     else -> Unit
                 }
             }
 
-            fun extractContainer(containerEl: JsonElement?, defaultInstId: String, defaultProvider: String) {
+            fun extractContainer(
+                containerEl: JsonElement?,
+                defaultInstId: String,
+                defaultProvider: String,
+                defaultGroupLabel: String = "",
+                available: Boolean = true,
+                defaultModelId: String = ""
+            ) {
                 when (containerEl) {
-                    is JsonArray -> containerEl.forEach { addModelElement(it, defaultInstId, defaultProvider) }
+                    is JsonArray -> containerEl.forEach {
+                        addModelElement(it, defaultInstId, defaultProvider, defaultGroupLabel, available, defaultModelId)
+                    }
                     is JsonObject -> {
+                        // Upstream InstanceInfo.models shape: { default: string, options: [...] }
+                        val nestedDefault = containerEl.firstStr("default").ifBlank { defaultModelId }
+                        val nestedOptions = containerEl["options"]
+                        if (nestedOptions != null) {
+                            extractContainer(nestedOptions, defaultInstId, defaultProvider, defaultGroupLabel, available, nestedDefault)
+                            return
+                        }
                         containerEl.forEach { (key, valEl) ->
                             when (valEl) {
                                 is JsonObject -> {
                                     val beforeCount = result.size
-                                    addModelElement(valEl, defaultInstId, defaultProvider)
+                                    addModelElement(valEl, defaultInstId, defaultProvider, defaultGroupLabel, available, nestedDefault)
                                     if (result.size == beforeCount && key.isNotBlank()) {
                                         val label = valEl.firstStr("label", "displayName", "name").ifBlank { key }
-                                        result.add(ModelOption(defaultInstId, key, label, defaultProvider))
+                                        val group = defaultGroupLabel.ifBlank { defaultProvider.ifBlank { friendlyEngineLabel(defaultInstId) } }
+                                        result.add(
+                                            ModelOption(
+                                                instanceId = defaultInstId,
+                                                model = key,
+                                                label = label,
+                                                provider = defaultProvider,
+                                                groupLabel = group,
+                                                available = available,
+                                                isDefault = nestedDefault.isNotBlank() && key == nestedDefault
+                                            )
+                                        )
                                     }
                                 }
-                                is JsonPrimitive -> addModelElement(valEl, defaultInstId, defaultProvider)
+                                is JsonPrimitive -> addModelElement(valEl, defaultInstId, defaultProvider, defaultGroupLabel, available, nestedDefault)
                                 else -> Unit
                             }
                         }
@@ -624,20 +934,37 @@ class MausApiClient {
             }
 
             fun extractInstanceObject(instKey: String?, inst: JsonObject) {
-                val instId = inst.firstStr("id", "instanceId", "key", "name").ifBlank { instKey.orEmpty() }
-                val provider = inst.firstStr("provider", "driver", "engine", "type", "label", "name")
+                val instId = inst.firstStr("instanceId", "id", "key", "name").ifBlank { instKey.orEmpty() }
+                val displayName = inst.firstStr("displayName", "label", "name")
+                val driver = inst.firstStr("provider", "driver", "driverKind", "engine", "type")
+                val provider = driver.ifBlank { displayName }
+                val groupLabel = displayName.ifBlank { friendlyEngineLabel(driver.ifBlank { instId }) }
+                val snapshotObj = inst["snapshot"] as? JsonObject
+                val stateStr = snapshotObj?.firstStr("state").orEmpty()
+                val available = !stateStr.equals("unavailable", ignoreCase = true)
+
                 val beforeCount = result.size
                 val listKeys = listOf("availableModels", "models", "catalog", "supportedModels", "modelOptions", "options")
                 for (lk in listKeys) {
                     val field = inst[lk]
                     if (field != null) {
-                        extractContainer(field, instId, provider)
+                        extractContainer(field, instId, provider, groupLabel, available)
                     }
                 }
                 if (result.size == beforeCount) {
                     val singleModel = inst.firstStr("model", "defaultModel", "activeModel")
                     if (singleModel.isNotBlank()) {
-                        result.add(ModelOption(instId, singleModel, singleModel, provider))
+                        result.add(
+                            ModelOption(
+                                instanceId = instId,
+                                model = singleModel,
+                                label = singleModel,
+                                provider = provider,
+                                groupLabel = groupLabel,
+                                available = available,
+                                isDefault = true
+                            )
+                        )
                     }
                 }
             }
@@ -654,6 +981,8 @@ class MausApiClient {
                                     obj.containsKey("catalog") ||
                                     obj.containsKey("supportedModels") ||
                                     obj.containsKey("driver") ||
+                                    obj.containsKey("driverKind") ||
+                                    obj.containsKey("instanceId") ||
                                     obj.containsKey("engine")
                                 )
                             ) {
@@ -685,6 +1014,75 @@ class MausApiClient {
                 }
             }
             return deduplicateModels(result)
+        }
+
+        internal fun parseThreadMessagesResponse(body: String): ThreadMessagesResponse {
+            if (body.isBlank()) {
+                return ThreadMessagesResponse(messages = emptyList(), hasMore = false)
+            }
+            val root = MausJson.parseToJsonElement(body)
+            val messagesEl: JsonArray?
+            val hasMore: Boolean?
+            val activeLeafId: String?
+            when (root) {
+                is JsonObject -> {
+                    messagesEl = root["messages"] as? JsonArray
+                    hasMore = (root["hasMore"] as? JsonPrimitive)?.content?.let { raw ->
+                        when {
+                            raw.equals("true", ignoreCase = true) -> true
+                            raw.equals("false", ignoreCase = true) -> false
+                            else -> null
+                        }
+                    }
+                    activeLeafId = (root["activeLeafId"] as? JsonPrimitive)?.content
+                        ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                }
+                is JsonArray -> {
+                    messagesEl = root
+                    hasMore = null
+                    activeLeafId = null
+                }
+                else -> {
+                    return ThreadMessagesResponse(messages = emptyList(), hasMore = false)
+                }
+            }
+
+            val parsedMessages = mutableListOf<WireMessage>()
+            messagesEl?.forEach { el ->
+                val decoded = runCatching {
+                    MausJson.decodeFromJsonElement(WireMessage.serializer(), el)
+                }
+                if (decoded.isSuccess) {
+                    parsedMessages.add(decoded.getOrThrow())
+                } else {
+                    val errMsg = decoded.exceptionOrNull()?.message
+                    runCatching {
+                        Log.w(TAG, "Resilient fallback for malformed WireMessage: $errMsg")
+                    }
+                    val obj = el as? JsonObject ?: return@forEach
+                    val fallbackId = obj.firstStr("id")
+                    val fallbackText = obj.firstStr("text")
+                    if (fallbackId.isBlank() && fallbackText.isBlank()) return@forEach
+                    val fallbackAt = (obj["at"] as? JsonPrimitive)?.content?.toLongOrNull()
+                    parsedMessages.add(
+                        WireMessage(
+                            id = fallbackId,
+                            role = obj.firstStr("role").ifBlank { "bot" },
+                            kind = obj.firstStr("kind").ifBlank { "text" },
+                            text = fallbackText.takeIf { it.isNotBlank() },
+                            at = fallbackAt,
+                            turnId = obj.firstStr("turnId").takeIf { it.isNotBlank() },
+                            sendId = obj.firstStr("sendId").takeIf { it.isNotBlank() },
+                            clientId = obj.firstStr("clientId").takeIf { it.isNotBlank() }
+                        )
+                    )
+                }
+            }
+            return ThreadMessagesResponse(
+                messages = parsedMessages,
+                hasMore = hasMore,
+                activeLeafId = activeLeafId
+            )
         }
     }
 }

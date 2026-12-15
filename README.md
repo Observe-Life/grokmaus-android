@@ -2,7 +2,7 @@
 
 **简体中文** | [English](README_EN.md)
 
-[![Version](https://img.shields.io/badge/version-v1.2.7-111111.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.3.3-111111.svg)](CHANGELOG.md)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-19B85B.svg)](#环境要求与构建)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21-7C5CE6.svg)](app/build.gradle.kts)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -15,11 +15,11 @@
 
 ## 主要界面预览
 
-> 以下为基于 `v1.2.6` 界面布局与 Demo 模式数据渲染的效果预览图（支持直接替换为真机实拍截图）。
+> 以下为 `v1.3.3` 真机实拍预览截图（Demo 预览模式）。
 
-| 首页 · 官方小怪兽与状态动画 | 对话 · 全宽气泡与自由复制 | 机器人设置 · 官方造型定制 | 系统设置 · 触感与 OPPO 保活 |
+| 首页 · 置顶小怪兽与审批提醒 | 任务中心 · 待审批与定时任务 | 聊天对话 · 多会话与交互卡片 | 机器人设置 · 官方造型定制 |
 | :---: | :---: | :---: | :---: |
-| <img src="docs/screenshots/home.png" width="210" alt="首页界面"/> | <img src="docs/screenshots/chat.png" width="210" alt="聊天对话界面"/> | <img src="docs/screenshots/bot_settings.png" width="210" alt="机器人设置界面"/> | <img src="docs/screenshots/settings.png" width="210" alt="系统设置与保活界面"/> |
+| <img src="docs/screenshots/home.jpg" width="210" alt="首页界面"/> | <img src="docs/screenshots/task_center.jpg" width="210" alt="任务中心界面"/> | <img src="docs/screenshots/chat.jpg" width="210" alt="聊天对话界面"/> | <img src="docs/screenshots/bot_settings.jpg" width="210" alt="机器人设置界面"/> |
 
 ---
 
@@ -46,26 +46,32 @@
 
 5. **低功耗后台守候与通知栏直接审批**
    * **零轮询单 SSE 保活**：`MausKeepAliveService` 仅维护一条空闲 SSE 连接，不持常驻 `WakeLock`，断网时自动停表并在恢复后携带 `Last-Event-ID` 断点续传。
-   * **通知栏直接决策**：高优先级 `maus_approval` 通知直接提供审批按钮与 `RemoteInput` 快捷文本回复，通过 `ApprovalActionReceiver` 在后台完成提交并更新回执。
+   * **通知栏直接决策**：高优先级 `maus_approval` 通知直接提供审批按钮与 `RemoteInput` 快捷文本回复，支持锁屏隐藏敏感内容。
    * **隐身保活选项**：保活通道采用极简静默配置，并提供一键直达系统渠道开关彻底隐藏常驻通知（不影响审批通知）。
 
-6. **多媒体、语音与离线体验**
+6. **多会话切换、任务中心、全文搜索与效率工具**
+   * **多会话与模型分类切换**：点击聊天顶部中间胶囊切换或新建子会话（同步外部/API/定时任务会话），右上角 `···` 菜单一键按引擎分类切换模型（当前模型置顶）。
+   * **按需分页加载与一键回到底部**：打开会话加载最新 `50` 条，上滑自动拉取更早历史，上翻查看历史时右下角提供「回到底部」悬浮按钮；支持草稿持久化、发送失败重发与 `ExecutionTimelineCard` 实时步骤进度追踪。
+   * **任务中心与定时任务管理**：集中处理待审批、进行中（实时中断）、已完成与失败任务，并支持定时任务列表开关、立即执行与新建/编辑。
+   * **全文检索与系统分享**：接入电脑端 `/api/search` 消息全文搜索（支持「仅当前会话 / 全部消息」切换与定位高亮），支持从 Android 系统分享面板直接发送文本、图片或文件至指定 Bot。
+
+7. **多媒体、语音与离线体验**
    * 支持相册图片/任意文件上传（`/api/attachments`、`/api/files`）、麦克风语音听写、电脑端 `/api/tts/speak` 与本地中文 TTS 降级播报。
    * 竖屏沉浸式 ZXing 二维码扫描（零 GMS 依赖，兼容国行设备，支持手电筒与相册截图识码）。
-   * 内置独立「测试与实验室」与离线 **Demo 模式**，无需后端即可完整体验对话流与通知审批测试。
+   * 内置独立「测试与诊断」页面与离线 **Demo 模式**，无需后端即可完整体验对话流与通知审批测试。
 
 ---
 
 ## 快速上手与 OPPO (ColorOS) 保活设置
 
-1. **安装 APK**：按下方说明从源码构建，或在 [Releases](../../releases) 查看是否已有可下载的安装包。
+1. **安装 APK**：按下方说明从源码构建，或在 [Releases](../../releases) 下载打包好的 `OpenMausBot-Android-Unofficial-v1.3.3-release.apk`。
 2. **电脑端配对**：在电脑端 OpenMausBot 设置开启手机配对，支持局域网 IP、Tailscale 或自建 HTTPS 域名，打开 App 扫码或粘贴 `openmausbot://pair?...` / 网页配对链接。
 3. **免配对先行体验**：若暂无电脑环境，可在配对页底部直接进入 **Demo 模式**。
 4. **OPPO / 国行设备防杀后台建议**：
-   * 进入首页左上角头像 → **设置** → **后台与通知**；
-   * 授予「系统通知权限」，点击「忽略电池优化」加入系统白名单；
+   * 进入首页左上角头像 → **设置** → **电脑与连接**；
+   * 点击「防杀后台与保活权限」展开设置，点击「忽略电池优化」加入系统白名单；
    * 按需点击「隐藏保活常驻通知」关闭常驻保活图标，同时保留高优先级审批弹窗；
-   * 点击「OPPO 后台保活指南」前往系统应用信息页，开启 **允许完全后台行为** 与 **允许自启动**，并在最近任务界面锁定本应用。
+   * 点击「应用后台权限详情」前往系统应用信息页，开启 **允许完全后台行为** 与 **允许自启动**，并在最近任务界面锁定本应用。
 
 ---
 
@@ -138,16 +144,20 @@
     │           ├── components/
     │           │   ├── OfficialMascotAssets.kt # OpenMausBot 官方矢量轮廓、眼环表情与感叹号图元
     │           │   ├── BotMascotAvatar.kt      # 官方渐变、震动感叹号/思考动画与头像同步
+    │           │   ├── ExecutionTimeline.kt    # 实时 runtime 执行步骤流与历史工具时间线
     │           │   ├── FloatingContextMenu.kt  # 硬件连续投影悬浮菜单、长按震动与可滚动下拉
-    │           │   ├── MausDesignSystem.kt     # 通用卡片、顶栏、无波纹开关与触感工具
+    │           │   ├── MausDesignSystem.kt     # 通用卡片、顶栏、空态、二级设置面板与开关
     │           │   ├── SimpleMarkdown.kt       # 富文本 AST 解析与调试符号清理
     │           │   └── ModernScanOverlayView.kt# 扫码框与扫描光束视图
     │           └── screens/
-    │               ├── HomeScreen.kt           # 置顶网格、会话列表与长按快捷菜单
-    │               ├── ChatScreen.kt           # 置底全宽对话流、无缝顶栏遮罩与自由复制模式
+    │               ├── HomeScreen.kt           # 置顶网格、会话列表、角标入口与长按菜单
+    │               ├── ChatScreen.kt           # 多会话切换、按需分页、一键回到底部与自由复制
+    │               ├── TaskCenterScreen.kt     # 待审批、进行中、已完成、失败任务汇总中心
+    │               ├── RoutinesScreen.kt       # 定时任务创建、编辑与立即触发
+    │               ├── SearchScreen.kt         # 全文检索与当前会话范围筛选
     │               ├── BotSettingsScreen.kt    # 机器人外观、人设、模型与音色设置
-    │               ├── SettingsScreen.kt       # 连接管理、后台保活与 OPPO 引导
-    │               ├── DiagnosticsScreen.kt    # 独立测试与实验室页面
+    │               ├── SettingsScreen.kt       # 四大分组设置、连接切换、字体与 OPPO 保活
+    │               ├── DiagnosticsScreen.kt    # 独立测试与诊断页面
     │               ├── PairingScreen.kt        # 扫码/链接/手动配对与 Demo 入口
     │               └── PortraitCaptureActivity.kt # 竖屏扫码与相册二维码识别
     └── test/java/com/grokmaus/android/

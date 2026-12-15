@@ -103,15 +103,22 @@ fun PairingScreen(
             .background(surfaceColor)
             .statusBarsPadding()
             .navigationBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = MausDimens.ScreenHorizontal)
     ) {
-        MausTopBar(
-            title = "连接电脑端 OpenMausBot",
-            onBack = if (canGoBack) onBack else null
-        )
+        Box(modifier = Modifier.padding(horizontal = MausDimens.ScreenHorizontal)) {
+            MausTopBar(
+                title = "连接电脑端 OpenMausBot",
+                onBack = if (canGoBack) onBack else null
+            )
+        }
 
-        Spacer(modifier = Modifier.height(4.dp))
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = MausDimens.ScreenHorizontal)
+        ) {
+            Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = "在电脑端 OpenMausBot 设置中打开手机配对二维码，或使用 Tailscale / 局域网地址连接。",
             color = secondaryText,
@@ -311,5 +318,6 @@ fun PairingScreen(
         )
 
         Spacer(modifier = Modifier.height(28.dp))
+        }
     }
 }

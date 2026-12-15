@@ -1,6 +1,7 @@
 package com.grokmaus.android.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -10,10 +11,13 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -40,11 +44,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.grokmaus.android.data.ChatFontScale
 import com.grokmaus.android.ui.theme.MausColors
 import com.grokmaus.android.ui.theme.MausDimens
 import com.grokmaus.android.ui.theme.isMausDarkTheme
@@ -139,6 +147,7 @@ fun MausSectionCard(
 }
 
 val LocalMausHapticsEnabled = staticCompositionLocalOf { true }
+val LocalChatFontScale = staticCompositionLocalOf { ChatFontScale.NORMAL }
 
 fun performMausHaptic(view: android.view.View, enabled: Boolean, heavy: Boolean = false) {
     if (!enabled) return
@@ -213,14 +222,18 @@ fun MausSettingSwitchRow(
                 text = title,
                 color = primaryText,
                 fontSize = 14.5.sp,
-                fontWeight = FontWeight.Medium
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.Medium,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
             )
             if (!subtitle.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = subtitle,
                     color = secondaryText,
                     fontSize = 12.sp,
-                    lineHeight = 16.sp
+                    lineHeight = 16.5.sp,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                 )
             }
         }
@@ -268,14 +281,18 @@ fun MausSettingNavRow(
                 text = title,
                 color = primaryText,
                 fontSize = 14.5.sp,
-                fontWeight = FontWeight.Medium
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.Medium,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
             )
             if (!subtitle.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = subtitle,
                     color = secondaryText,
                     fontSize = 12.sp,
-                    lineHeight = 16.sp
+                    lineHeight = 16.5.sp,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                 )
             }
         }
@@ -286,7 +303,8 @@ fun MausSettingNavRow(
                 color = valueColor ?: secondaryText,
                 fontSize = 13.sp,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
             )
         }
         if (showChevron) {
@@ -420,4 +438,198 @@ fun MausTextField(
         ),
         modifier = modifier.fillMaxWidth()
     )
+}
+
+@Composable
+fun <T> MausSegmentedControl(
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isDark = isMausDarkTheme()
+    val containerBg = if (isDark) Color(0xFF202027) else Color(0xFFEBEBF0)
+    val selectedBg = MaterialTheme.colorScheme.surface
+    val primaryText = MaterialTheme.colorScheme.onBackground
+    val secondaryText = MaterialTheme.colorScheme.onSurfaceVariant
+    val view = LocalView.current
+    val hapticsEnabled = LocalMausHapticsEnabled.current
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(38.dp)
+            .clip(RoundedCornerShape(MausDimens.RadiusPill))
+            .background(containerBg)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        options.forEach { (value, label) ->
+            val isSelected = value == selected
+            val interaction = remember { MutableInteractionSource() }
+            val pillShape = RoundedCornerShape(MausDimens.RadiusPill)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(pillShape)
+                    .then(
+                        if (isSelected) {
+                            Modifier
+                                .background(selectedBg)
+                                .border(
+                                    width = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outline.copy(alpha = if (isDark) 0.5f else 0.45f),
+                                    shape = pillShape
+                                )
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .clickable(interactionSource = interaction, indication = null) {
+                        if (!isSelected) {
+                            performMausHaptic(view, hapticsEnabled, heavy = false)
+                            onSelect(value)
+                        }
+                    }
+                    .padding(horizontal = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label,
+                    color = if (isSelected) primaryText else secondaryText,
+                    fontSize = if (options.size >= 4) 12.5.sp else 13.sp,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                )
+            }
+        }
+    }
+}
+
+/** Understated empty/guidance state so helper copy stays subordinate to headers and cards. */
+@Composable
+fun MausEmptyState(
+    title: String,
+    subtitle: String? = null,
+    modifier: Modifier = Modifier
+) {
+    val titleColor = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.56f)
+    val subColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.66f)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 64.dp, bottom = 36.dp, start = 24.dp, end = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = title,
+            color = titleColor,
+            fontSize = 13.5.sp,
+            lineHeight = 19.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+        )
+        if (!subtitle.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = subtitle,
+                color = subColor,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                textAlign = TextAlign.Center,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                modifier = Modifier.widthIn(max = 250.dp)
+            )
+        }
+    }
+}
+
+/** Nested container for expanded level-2 controls inside a settings section card. */
+@Composable
+fun MausSettingSubPanel(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val isDark = isMausDarkTheme()
+    val panelColor = MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.72f else 0.88f)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(MausDimens.RadiusItem))
+            .background(panelColor)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+        content = content
+    )
+}
+
+/** Lightweight level-2 action row nested inside [MausSettingSubPanel]. */
+@Composable
+fun MausSettingSubRow(
+    title: String,
+    subtitle: String? = null,
+    value: String? = null,
+    valueColor: Color? = null,
+    showChevron: Boolean = true,
+    onClick: () -> Unit
+) {
+    val primaryText = MaterialTheme.colorScheme.onBackground
+    val secondaryText = MaterialTheme.colorScheme.onSurfaceVariant
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(MausDimens.RadiusSmall))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = primaryText,
+                fontSize = 13.5.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.Medium,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    color = secondaryText,
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.5.sp,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                )
+            }
+        }
+        if (!value.isNullOrBlank()) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = value,
+                color = valueColor ?: secondaryText,
+                fontSize = 12.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+            )
+        }
+        if (showChevron) {
+            Spacer(modifier = Modifier.width(4.dp))
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = secondaryText,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
 }
