@@ -1,5 +1,18 @@
 # 更新日志 (Changelog)
 
+## v1.3.6 (2026-12-16)
+- **冷启动速度优化与消除白屏等待**：
+  - `MausVoiceManager` 改为按需懒初始化本地 `TextToSpeech` 引擎，不再在 `Application.onCreate()` 主线程阻塞绑定系统语音服务；
+  - `LocalStore` 对连接配置与草稿加入内存缓存，SSE 游标改用独立轻量键值存储，避免每条推送反序列化/重写全量连接配置；
+  - `MausRepository` 启动时仅读取连接配置并在后台 IO 线程恢复轻量级本地磁盘快照（`repo_snapshot_v1.json`，每个会话保留最近 25 条消息），首屏几乎瞬时呈现上次会话列表与最近对话，同时补充深浅色系统启动窗口背景与首次同步状态指示，消除长白屏。
+- **并发网络同步与精简首屏载荷**：
+  - `fetchBots` 按官方服务端 `tail` 参数请求（`/api/bots?messages=25&tail=12`）大幅缩减冷启动下行 JSON 体积，`fetchModels` 在 `/api/instances` 返回结果后跳过冗余请求；
+  - `refreshFromServer()` 并发发起 Bots、模型列表与定时任务请求，并在 Bots 返回瞬间立即刷新首页与消息，无需再串行苦等模型与定时任务返回。
+- **点击会话与聊天页渲染提速**：
+  - 新增 `loadThreadHistoryIfNeeded()` 与 `lastThreadSyncAt` 鲜度判断，已有最新缓存/SSE 守护的会话点击即开（零网络阻塞），切换任务也改为与 `loadThreadHistoryIfNeeded` 并发执行，仅当会话尚无本地消息时显示柔和加载指示；
+  - 预编译 `SimpleMarkdown` 全部正则表达式并修复 `ChatScreen` 消息列表 Key 稳定性（移除 `_$index` 后缀），消除进入会话与后台消息合并时的卡顿与整屏重排。
+- **版本包名升级**：发布产物升级为 `OpenMausBot-Android-v1.3.6-release.apk`。
+
 ## v1.3.5 (2026-12-15)
 - **修复输入法收起后 `+` 附件菜单悬空错位**：点击底部 `+` 时若键盘正处于展开状态，先收起输入法并等待底栏回落就位（配合 `AnchoredDropPopup` 动态锚点跟随），弹窗紧贴落位后的 `+` 按钮上方弹出。
 - **彻底修复聊天图片显示空白、外跳浏览器与固定比例裁剪问题**：在 `MausApiClient` 中复用主业务 `OkHttpClient` 新增 `fetchAttachmentImageBytes`（依次支持 `/api/attachments/:name`、工作区文件 `/api/threads/:t/messages/:m/file`、消息图 `/api/threads/:t/messages/:m/image` 与 `?token=` 回退，并自动过滤 SPA HTML 回退页），并在 `MausRepository` 建立内存 LRU 与磁盘缓存、实现发送瞬间本地秒显与 EXIF 方向矫正解码；气泡改用真实图片宽高比动态计算显示尺寸（横图/竖图/方图自动适配）；点击图片直接打开应用内全屏大图预览器（支持双指缩放/拖拽与双击放大）。

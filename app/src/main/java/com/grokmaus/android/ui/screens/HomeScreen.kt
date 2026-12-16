@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -68,6 +69,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grokmaus.android.data.AppUiState
+import com.grokmaus.android.data.ConnectionState
 import com.grokmaus.android.data.WireBot
 import com.grokmaus.android.data.WireGroup
 import com.grokmaus.android.data.WireMessage
@@ -399,6 +401,41 @@ fun HomeScreen(
         ) {
             if (uiState.bots.isEmpty() && uiState.activeConnection == null) {
                 EmptyWelcomeState(onOpenPairing = onOpenPairing)
+            } else if (uiState.bots.isEmpty() && uiState.groups.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        if (uiState.connectionState == ConnectionState.ERROR) {
+                            Text(
+                                text = uiState.statusMessage,
+                                color = secondaryText,
+                                fontSize = 14.sp,
+                                textAlign = TextAlign.Center
+                            )
+                            MausPrimaryButton(
+                                label = "重新连接",
+                                onClick = onRefresh,
+                                modifier = Modifier.width(148.dp)
+                            )
+                        } else {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.4.dp,
+                                color = primaryText,
+                                modifier = Modifier.size(26.dp)
+                            )
+                            Text(
+                                text = if (uiState.isInitialLoading) "正在加载本地与云端会话..." else "正在同步电脑端会话...",
+                                color = secondaryText,
+                                fontSize = 13.5.sp
+                            )
+                        }
+                    }
+                }
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),

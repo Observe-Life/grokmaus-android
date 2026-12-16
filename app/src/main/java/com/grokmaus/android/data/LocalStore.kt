@@ -9,14 +9,30 @@ class LocalStore(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("grok_maus_prefs", Context.MODE_PRIVATE)
 
+    @Volatile
+    private var cachedConnections: List<ServerConnection>? = null
+
+    @Volatile
+    private var cachedDrafts: Map<String, String>? = null
+
     fun loadConnections(): List<ServerConnection> {
-        val raw = prefs.getString(KEY_CONNECTIONS, null) ?: return emptyList()
-        return runCatching {
+        cachedConnections?.let { return it }
+        val raw = prefs.getString(KEY_CONNECTIONS, null) ?: return emptyList<ServerConnection>().also {
+            cachedConnections = it
+        }
+        val base = runCatching {
             MausJson.decodeFromString<List<ServerConnection>>(raw)
         }.getOrDefault(emptyList())
+        val merged = base.map { conn ->
+            val separateCursor = prefs.getString("$KEY_CURSOR_PREFIX${conn.id}", null)
+            if (!separateCursor.isNullOrBlank()) conn.copy(lastEventId = separateCursor) else conn
+        }
+        cachedConnections = merged
+        return merged
     }
 
     fun saveConnections(connections: List<ServerConnection>) {
+        cachedConnections = connections
         prefs.edit()
             .putString(KEY_CONNECTIONS, MausJson.encodeToString(connections))
             .apply()
@@ -29,10 +45,11 @@ class LocalStore(context: Context) {
     }
 
     fun updateCursor(connectionId: String, cursor: String) {
-        val list = loadConnections().map { conn ->
+        if (connectionId.isBlank() || cursor.isBlank()) return
+        cachedConnections = cachedConnections?.map { conn ->
             if (conn.id == connectionId) conn.copy(lastEventId = cursor) else conn
         }
-        saveConnections(list)
+        prefs.edit().putString("$KEY_CURSOR_PREFIX$connectionId", cursor).apply()
     }
 
     fun isKeepAliveEnabled(): Boolean = prefs.getBoolean(KEY_KEEP_ALIVE, true)
@@ -86,10 +103,15 @@ class LocalStore(context: Context) {
     }
 
     fun loadDrafts(): Map<String, String> {
-        val raw = prefs.getString(KEY_DRAFTS, null) ?: return emptyMap()
-        return runCatching {
+        cachedDrafts?.let { return it }
+        val raw = prefs.getString(KEY_DRAFTS, null) ?: return emptyMap<String, String>().also {
+            cachedDrafts = it
+        }
+        val decoded = runCatching {
             MausJson.decodeFromString<Map<String, String>>(raw)
         }.getOrDefault(emptyMap())
+        cachedDrafts = decoded
+        return decoded
     }
 
     fun saveDraft(threadId: String, text: String) {
@@ -104,6 +126,7 @@ class LocalStore(context: Context) {
             }
             current[threadId] = text
         }
+        cachedDrafts = current
         prefs.edit().putString(KEY_DRAFTS, MausJson.encodeToString(current)).apply()
     }
 
@@ -156,6 +179,7 @@ class LocalStore(context: Context) {
     companion object {
         private const val KEY_CONNECTIONS = "connections"
         private const val KEY_ACTIVE_CONN_ID = "active_connection_id"
+        private const val KEY_CURSOR_PREFIX = "cursor_"
         private const val KEY_KEEP_ALIVE = "keep_alive_enabled"
         private const val KEY_HIDE_TOOL_LOGS = "hide_tool_logs"
         private const val KEY_DEMO_MODE = "demo_mode"

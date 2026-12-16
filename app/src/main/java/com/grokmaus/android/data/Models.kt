@@ -696,3 +696,15 @@ enum class ConnectionState {
     DEMO,
     ERROR
 }
+
+@Serializable
+data class StartupSnapshot(
+    val connectionId: String,
+    val bots: List<WireBot> = emptyList(),
+    val groups: List<WireGroup> = emptyList(),
+    val messagesByThread: Map<String, List<WireMessage>> = emptyMap(),
+    val activeThreadByBot: Map<String, String> = emptyMap(),
+    val hasMoreByThread: Map<String, Boolean> = emptyMap(),
+    val availableModels: List<ModelOption> = emptyList(),
+    val savedAt: Long = 0L
+)

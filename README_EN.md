@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | **English**
 
-[![Version](https://img.shields.io/badge/version-v1.3.5-111111.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.3.6-111111.svg)](CHANGELOG.md)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-19B85B.svg)](#requirements--build)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21-7C5CE6.svg)](app/build.gradle.kts)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -64,7 +64,7 @@ Pair your phone with the desktop companion to chat, reply and approve requests f
 
 ## Quick Start & Background Keep-Alive Setup
 
-1. **Install the APK**: Build from source below, or download `OpenMausBot-Android-v1.3.5-release.apk` from [Releases](../../releases).
+1. **Install the APK**: Build from source below, or download `OpenMausBot-Android-v1.3.6-release.apk` from [Releases](../../releases).
 2. **Pair Desktop**: Enable mobile pairing in OpenMausBot on your computer (LAN IP, Tailscale, or HTTPS reverse proxy), then scan the QR code or paste an `openmausbot://pair?...` / web pairing link.
 3. **Try Without a Server**: Tap **Demo Mode** at the bottom of the pairing screen to explore the full UI and trigger test approval/question notifications.
 4. **OPPO / ColorOS Background Tips**:

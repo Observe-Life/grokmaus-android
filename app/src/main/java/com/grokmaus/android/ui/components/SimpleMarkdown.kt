@@ -434,8 +434,22 @@ data class ParsedTranscriptContent(
     val attachments: List<WireAttachment>
 )
 
+private val XML_ATTR_UNESCAPE_REGEX = Regex("&(quot|lt|gt|amp);|&#(9|10|13);")
+private val MD_PREVIEW_FENCE_REGEX = Regex("```[a-zA-Z0-9_-]*")
+private val MD_PREVIEW_LINK_REGEX = Regex("\\[([^\\]]+)\\]\\([^)]+\\)")
+private val MD_PREVIEW_PREFIX_REGEX = Regex("(?m)^\\s*(?:#{1,6}\\s+|>+\\s*|[-*+]\\s+|\\d+\\.\\s+)")
+private val MD_PREVIEW_STYLE_REGEX = Regex("(?<!\\\\)(\\*{1,3}|__|~~|`)(.+?)(?<!\\\\)\\1")
+private val MD_WHITESPACE_REGEX = Regex("\\s+")
+private val MD_HR_DIVIDER_REGEX = Regex("^([-*_])\\1{2,}$")
+private val MD_HEADING_REGEX = Regex("^(#{1,6})\\s+(.+)$")
+private val MD_PARA_HEADING_CHECK_REGEX = Regex("^#{1,6}\\s+.*")
+private val MD_MULTI_BLANK_LINE_REGEX = Regex("\n{3,}")
+private val MD_INLINE_TOKEN_REGEX = Regex(
+    "(\\\\[\\\\`*_{}\\[\\]()#+\\-.!~|]|\\[[^\\]]+\\]\\([^)\\s]+\\)|https?://[^\\s)\\]>，。；！？、]+|\\*\\*\\*[^*]+\\*\\*\\*|\\*\\*[^*]+\\*\\*|__[^_]+__|~~[^~]+~~|`[^`]+`|\\*[^*\\s][^*]*\\*)"
+)
+
 private fun unescapeXmlAttribute(value: String): String {
-    return Regex("&(quot|lt|gt|amp);|&#(9|10|13);").replace(value) { m ->
+    return XML_ATTR_UNESCAPE_REGEX.replace(value) { m ->
         when (m.groupValues[2]) {
             "9" -> "\t"
             "10" -> "\n"
@@ -509,7 +523,7 @@ fun extractTranscriptAttachments(rawText: String): ParsedTranscriptContent {
         keptLines.add(line)
     }
 
-    val cleanedText = keptLines.joinToString("\n").replace(Regex("\n{3,}"), "\n\n").trim()
+    val cleanedText = MD_MULTI_BLANK_LINE_REGEX.replace(keptLines.joinToString("\n"), "\n\n").trim()
     return ParsedTranscriptContent(cleanedText, attachments)
 }
 
@@ -522,13 +536,13 @@ fun stripMarkdownForPreview(raw: String): String {
         if (m.groupValues[1].equals("attached-image", ignoreCase = true)) "[图片]" else "[文件]"
     }
     var text = sanitizeMessageText(withoutAttach, replaceBr = true)
-    text = Regex("```[a-zA-Z0-9_-]*").replace(text, " ")
-    text = Regex("\\[([^\\]]+)\\]\\([^)]+\\)").replace(text, "$1")
-    text = Regex("(?m)^\\s*(?:#{1,6}\\s+|>+\\s*|[-*+]\\s+|\\d+\\.\\s+)").replace(text, "")
-    text = Regex("(?<!\\\\)(\\*{1,3}|__|~~|`)(.+?)(?<!\\\\)\\1").replace(text, "$2")
+    text = MD_PREVIEW_FENCE_REGEX.replace(text, " ")
+    text = MD_PREVIEW_LINK_REGEX.replace(text, "$1")
+    text = MD_PREVIEW_PREFIX_REGEX.replace(text, "")
+    text = MD_PREVIEW_STYLE_REGEX.replace(text, "$2")
     text = MD_ESCAPE_REGEX.replace(text, "$1")
     text = text.replace("**", "").replace("`", "")
-    return Regex("\\s+").replace(text, " ").trim()
+    return MD_WHITESPACE_REGEX.replace(text, " ").trim()
 }
 
 private fun restoreBrNewlines(text: String): String = BR_TAG_REGEX.replace(text, "\n")
@@ -564,14 +578,14 @@ fun parseMarkdownBlocks(raw: String): List<MdBlock> {
         }
 
         // Horizontal divider
-        if (trimmed.matches(Regex("^([-*_])\\1{2,}$"))) {
+        if (MD_HR_DIVIDER_REGEX.matches(trimmed)) {
             blocks.add(MdBlock.Divider)
             i++
             continue
         }
 
         // Headings # .. ######
-        val headingMatch = Regex("^(#{1,6})\\s+(.+)$").find(trimmed)
+        val headingMatch = MD_HEADING_REGEX.find(trimmed)
         if (headingMatch != null) {
             blocks.add(
                 MdBlock.Heading(
@@ -627,10 +641,10 @@ fun parseMarkdownBlocks(raw: String): List<MdBlock> {
             val curTrim = cur.trim()
             if (curTrim.isEmpty() ||
                 curTrim.startsWith("```") ||
-                curTrim.matches(Regex("^#{1,6}\\s+.*")) ||
+                MD_PARA_HEADING_CHECK_REGEX.matches(curTrim) ||
                 curTrim.startsWith(">") ||
                 isListLine(curTrim) ||
-                curTrim.matches(Regex("^([-*_])\\1{2,}$")) ||
+                MD_HR_DIVIDER_REGEX.matches(curTrim) ||
                 (curTrim.contains("|") && i + 1 < lines.size && isTableSeparatorLine(lines[i + 1]))
             ) {
                 break
@@ -692,13 +706,10 @@ private fun parseInlineMarkdown(
 ): AnnotatedString {
     val codeBg = if (isUserBubble) Color(0xFF2D2D36) else Color(0xFFE3E3EA)
     val linkColor = if (isUserBubble) Color(0xFF7CC4FF) else Color(0xFF0066CC)
-    val tokenPattern = Regex(
-        "(\\\\[\\\\`*_{}\\[\\]()#+\\-.!~|]|\\[[^\\]]+\\]\\([^)\\s]+\\)|https?://[^\\s)\\]>，。；！？、]+|\\*\\*\\*[^*]+\\*\\*\\*|\\*\\*[^*]+\\*\\*|__[^_]+__|~~[^~]+~~|`[^`]+`|\\*[^*\\s][^*]*\\*)"
-    )
 
     return buildAnnotatedString {
         var idx = 0
-        for (match in tokenPattern.findAll(text)) {
+        for (match in MD_INLINE_TOKEN_REGEX.findAll(text)) {
             if (match.range.first > idx) {
                 append(text.substring(idx, match.range.first))
             }

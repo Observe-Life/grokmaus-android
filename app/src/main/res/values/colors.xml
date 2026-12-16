@@ -2,5 +2,6 @@
 <resources>
     <color name="maus_launcher_bg">#FFFFFF</color>
     <color name="maus_surface_pure">#FFFFFF</color>
+    <color name="maus_surface_dark">#0B0B0D</color>
     <color name="maus_ink_dark">#111111</color>
 </resources>

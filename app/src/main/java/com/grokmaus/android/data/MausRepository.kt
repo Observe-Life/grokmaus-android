@@ -15,7 +15,10 @@ import com.grokmaus.android.ui.components.stripMarkdownForPreview
 import com.grokmaus.android.voice.MausVoiceManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -23,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -46,6 +50,8 @@ data class AppUiState(
     val activeThreadByBot: Map<String, String> = emptyMap(),
     val hasMoreByThread: Map<String, Boolean> = emptyMap(),
     val loadingOlderThreads: Set<String> = emptySet(),
+    val loadingThreads: Set<String> = emptySet(),
+    val isInitialLoading: Boolean = false,
     val draftsByThread: Map<String, String> = emptyMap(),
     val pendingApprovals: List<PendingApprovalItem> = emptyList(),
     val availableModels: List<ModelOption> = emptyList(),
@@ -74,6 +80,12 @@ class MausRepository(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val oldestCursorByThread = ConcurrentHashMap<String, String>()
+    private val lastThreadSyncAt = ConcurrentHashMap<String, Long>()
+    private val snapshotFile: File by lazy {
+        File(context.filesDir, "repo_snapshot_v1.json")
+    }
+    @Volatile
+    private var saveSnapshotJob: Job? = null
     private val imageCacheDir: File by lazy {
         File(context.cacheDir, "maus_img_cache").apply { mkdirs() }
     }
@@ -86,15 +98,13 @@ class MausRepository(
     private val _state = MutableStateFlow(
         AppUiState(
             connections = store.loadConnections(),
-            draftsByThread = store.loadDrafts(),
             hideToolLogs = store.isHideToolLogs(),
             keepAliveEnabled = store.isKeepAliveEnabled(),
             preferComputerVoice = store.isPreferComputerVoice(),
             autoSpeakReplies = store.isAutoSpeakReplies(),
             hapticsEnabled = store.isHapticsEnabled(),
             landscapeEnabled = store.isLandscapeEnabled(),
-            chatFontScale = store.getChatFontScale(),
-            notificationPrefs = store.loadNotificationPrefs()
+            chatFontScale = store.getChatFontScale()
         )
     )
     val state: StateFlow<AppUiState> = _state.asStateFlow()
@@ -104,23 +114,133 @@ class MausRepository(
     }
 
     private fun restoreInitialState() {
-        val connections = store.loadConnections()
+        val connections = _state.value.connections
         val activeId = store.getActiveConnectionId()
         val active = connections.firstOrNull { it.id == activeId } ?: connections.firstOrNull()
         if (store.isDemoMode() || (active?.isDemo == true)) {
             enableDemoMode(persist = false)
+            scope.launch {
+                val drafts = store.loadDrafts()
+                val prefs = store.loadNotificationPrefs()
+                _state.update { it.copy(draftsByThread = drafts, notificationPrefs = prefs) }
+            }
         } else if (active != null) {
-            val savedFailed = store.loadFailedMessages()
             _state.update {
                 it.copy(
-                    connections = connections,
                     activeConnection = active,
                     connectionState = ConnectionState.CONNECTING,
                     statusMessage = "准备连接 ${active.name}",
-                    messagesByThread = savedFailed
+                    isInitialLoading = true
                 )
             }
-            scope.launch { refreshFromServer() }
+            scope.launch {
+                val drafts = store.loadDrafts()
+                val prefs = store.loadNotificationPrefs()
+                val savedFailed = store.loadFailedMessages()
+                val snap = readSnapshotFromDisk(active.id)
+                if (snap != null && (snap.bots.isNotEmpty() || snap.groups.isNotEmpty())) {
+                    val merged = snap.messagesByThread.toMutableMap()
+                    savedFailed.forEach { (tid, failedList) ->
+                        val cur = merged[tid].orEmpty()
+                        val extras = failedList.filter { fl -> cur.none { it.id == fl.id } }
+                        if (extras.isNotEmpty()) {
+                            merged[tid] = (cur + extras).sortedBy { it.at ?: 0L }
+                        }
+                    }
+                    _state.update { cur ->
+                        // Preserve any state already populated if refresh finished first
+                        if (cur.bots.isNotEmpty() || cur.activeConnection?.id != active.id) {
+                            cur.copy(
+                                draftsByThread = drafts,
+                                notificationPrefs = prefs,
+                                isInitialLoading = false
+                            )
+                        } else {
+                            cur.copy(
+                                draftsByThread = drafts,
+                                notificationPrefs = prefs,
+                                bots = snap.bots,
+                                groups = snap.groups,
+                                messagesByThread = merged,
+                                activeThreadByBot = snap.activeThreadByBot,
+                                hasMoreByThread = snap.hasMoreByThread,
+                                availableModels = snap.availableModels,
+                                pendingApprovals = computePendingApprovals(snap.bots, merged),
+                                isInitialLoading = false
+                            )
+                        }
+                    }
+                } else {
+                    _state.update { cur ->
+                        cur.copy(
+                            draftsByThread = drafts,
+                            notificationPrefs = prefs,
+                            messagesByThread = if (cur.messagesByThread.isEmpty()) savedFailed else cur.messagesByThread
+                        )
+                    }
+                }
+                refreshFromServer()
+            }
+        } else {
+            scope.launch {
+                val drafts = store.loadDrafts()
+                val prefs = store.loadNotificationPrefs()
+                _state.update { it.copy(draftsByThread = drafts, notificationPrefs = prefs) }
+            }
+        }
+    }
+
+    private fun readSnapshotFromDisk(expectedConnId: String): StartupSnapshot? {
+        return runCatching {
+            if (!snapshotFile.isFile || snapshotFile.length() == 0L) return null
+            val raw = snapshotFile.readText(Charsets.UTF_8)
+            val snap = MausJson.decodeFromString<StartupSnapshot>(raw)
+            snap.takeIf { it.connectionId == expectedConnId }
+        }.getOrNull()
+    }
+
+    private fun clearDiskSnapshot() {
+        saveSnapshotJob?.cancel()
+        runCatching { snapshotFile.delete() }
+    }
+
+    private fun scheduleSaveSnapshot() {
+        val stateSnapshot = _state.value
+        val conn = stateSnapshot.activeConnection ?: return
+        if (conn.isDemo || (stateSnapshot.bots.isEmpty() && stateSnapshot.groups.isEmpty())) return
+        saveSnapshotJob?.cancel()
+        saveSnapshotJob = scope.launch {
+            delay(650L)
+            val cur = _state.value
+            val activeConn = cur.activeConnection ?: return@launch
+            if (activeConn.id != conn.id || activeConn.isDemo) return@launch
+            runCatching {
+                val compactBots = cur.bots.map { it.copy(messages = null) }
+                val compactGroups = cur.groups.map { it.copy(messages = null) }
+                val compactMessages = HashMap<String, List<WireMessage>>(cur.messagesByThread.size)
+                cur.messagesByThread.forEach { (tid, list) ->
+                    val nonFailed = list.filterNot { it.localFailed }.takeLast(25)
+                    if (nonFailed.isNotEmpty()) {
+                        compactMessages[tid] = nonFailed
+                    }
+                }
+                val payload = StartupSnapshot(
+                    connectionId = activeConn.id,
+                    bots = compactBots,
+                    groups = compactGroups,
+                    messagesByThread = compactMessages,
+                    activeThreadByBot = cur.activeThreadByBot,
+                    hasMoreByThread = cur.hasMoreByThread,
+                    availableModels = cur.availableModels,
+                    savedAt = System.currentTimeMillis()
+                )
+                val tmp = File(context.filesDir, "repo_snapshot_v1.tmp")
+                tmp.writeText(MausJson.encodeToString(payload), Charsets.UTF_8)
+                if (!tmp.renameTo(snapshotFile)) {
+                    snapshotFile.writeText(tmp.readText(Charsets.UTF_8), Charsets.UTF_8)
+                    tmp.delete()
+                }
+            }
         }
     }
 
@@ -190,6 +310,8 @@ class MausRepository(
     private suspend fun saveAndActivateConnection(conn: ServerConnection) {
         store.setDemoMode(false)
         oldestCursorByThread.clear()
+        lastThreadSyncAt.clear()
+        clearDiskSnapshot()
         val updated = store.loadConnections()
             .filterNot { it.isDemo || it.baseUrl == conn.baseUrl } + conn
         store.saveConnections(updated)
@@ -200,6 +322,7 @@ class MausRepository(
                 activeConnection = conn,
                 connectionState = ConnectionState.CONNECTING,
                 statusMessage = "正在同步 ${conn.name}...",
+                isInitialLoading = true,
                 bots = emptyList(),
                 messagesByThread = emptyMap(),
                 hasMoreByThread = emptyMap(),
@@ -219,11 +342,14 @@ class MausRepository(
         store.setDemoMode(false)
         store.setActiveConnectionId(target.id)
         oldestCursorByThread.clear()
+        lastThreadSyncAt.clear()
+        clearDiskSnapshot()
         _state.update {
             it.copy(
                 activeConnection = target,
                 connectionState = ConnectionState.CONNECTING,
                 statusMessage = "正在连接 ${target.name}...",
+                isInitialLoading = true,
                 bots = emptyList(),
                 messagesByThread = emptyMap(),
                 hasMoreByThread = emptyMap(),
@@ -246,6 +372,8 @@ class MausRepository(
             } else {
                 store.setDemoMode(false)
                 oldestCursorByThread.clear()
+                lastThreadSyncAt.clear()
+                clearDiskSnapshot()
                 _state.update {
                     it.copy(
                         connections = emptyList(),
@@ -268,113 +396,153 @@ class MausRepository(
     suspend fun refreshFromServer(showIndicator: Boolean = false): Result<Unit> {
         val conn = _state.value.activeConnection ?: return Result.failure(IllegalStateException("未配置连接"))
         if (conn.isDemo) {
-            _state.update { it.copy(isRefreshing = false, lastSyncAt = System.currentTimeMillis()) }
+            _state.update { it.copy(isRefreshing = false, isInitialLoading = false, lastSyncAt = System.currentTimeMillis()) }
             return Result.success(Unit)
         }
         if (showIndicator) {
             _state.update { it.copy(isRefreshing = true) }
         }
         return try {
-            val botsRes = api.fetchBots(conn)
-            if (botsRes.isFailure) {
-                val msg = botsRes.exceptionOrNull()?.message ?: "同步失败"
-                _state.update {
-                    it.copy(
-                        isRefreshing = false,
-                        connectionState = ConnectionState.ERROR,
-                        statusMessage = msg
-                    )
-                }
-                return Result.failure(botsRes.exceptionOrNull()!!)
-            }
-            val payload = botsRes.getOrThrow()
-            val bots = payload.bots.orEmpty().filter { it.hidden != true }
-            val groups = payload.groups.orEmpty()
-            val mergedMessages = _state.value.messagesByThread.toMutableMap()
-            val storedFailed = store.loadFailedMessages()
-            storedFailed.forEach { (tid, failedList) ->
-                val cur = mergedMessages[tid].orEmpty()
-                val extras = failedList.filter { fl -> cur.none { it.id == fl.id } }
-                if (extras.isNotEmpty()) {
-                    mergedMessages[tid] = (cur + extras).sortedBy { it.at ?: 0L }
-                }
-            }
-            val hasMoreMap = _state.value.hasMoreByThread.toMutableMap()
+            coroutineScope {
+                val modelsDeferred = async { api.fetchModels(conn) }
+                val routinesDeferred = async { api.fetchRoutines(conn) }
 
-            fun mergeSnapshotThread(tId: String, embedded: List<WireMessage>, explicitHasMore: Boolean?) {
-                if (tId.isBlank()) return
-                val existing = mergedMessages[tId].orEmpty()
-                val alreadyPagedOlder = existing.size > embedded.size && oldestCursorByThread.containsKey(tId)
-                if (embedded.isNotEmpty()) {
-                    mergedMessages[tId] = mergeServerMessageList(
-                        existing = existing,
-                        fetched = embedded,
-                        keepOlderExisting = alreadyPagedOlder
-                    )
+                val botsRes = api.fetchBots(conn)
+                if (botsRes.isFailure) {
+                    modelsDeferred.cancel()
+                    routinesDeferred.cancel()
+                    val msg = botsRes.exceptionOrNull()?.message ?: "同步失败"
+                    _state.update {
+                        it.copy(
+                            isRefreshing = false,
+                            isInitialLoading = false,
+                            connectionState = ConnectionState.ERROR,
+                            statusMessage = msg
+                        )
+                    }
+                    return@coroutineScope Result.failure(botsRes.exceptionOrNull()!!)
+                }
+
+                val payload = botsRes.getOrThrow()
+                val bots = payload.bots.orEmpty().filter { it.hidden != true }
+                val groups = payload.groups.orEmpty()
+                val mergedMessages = _state.value.messagesByThread.toMutableMap()
+                val storedFailed = store.loadFailedMessages()
+                storedFailed.forEach { (tid, failedList) ->
+                    val cur = mergedMessages[tid].orEmpty()
+                    val extras = failedList.filter { fl -> cur.none { it.id == fl.id } }
+                    if (extras.isNotEmpty()) {
+                        mergedMessages[tid] = (cur + extras).sortedBy { it.at ?: 0L }
+                    }
+                }
+                val hasMoreMap = _state.value.hasMoreByThread.toMutableMap()
+                val syncNow = System.currentTimeMillis()
+
+                fun mergeSnapshotThread(tId: String, embedded: List<WireMessage>, explicitHasMore: Boolean?) {
+                    if (tId.isBlank()) return
+                    val existing = mergedMessages[tId].orEmpty()
+                    val alreadyPagedOlder = existing.size > embedded.size && oldestCursorByThread.containsKey(tId)
+                    if (embedded.isNotEmpty()) {
+                        mergedMessages[tId] = mergeServerMessageList(
+                            existing = existing,
+                            fetched = embedded,
+                            keepOlderExisting = alreadyPagedOlder
+                        )
+                        lastThreadSyncAt[tId] = syncNow
+                        if (!alreadyPagedOlder) {
+                            firstServerMessageId(embedded)?.let { oldestCursorByThread[tId] = it }
+                        }
+                    }
                     if (!alreadyPagedOlder) {
-                        firstServerMessageId(embedded)?.let { oldestCursorByThread[tId] = it }
+                        if (explicitHasMore != null) {
+                            hasMoreMap[tId] = explicitHasMore
+                        } else if (embedded.isNotEmpty() && !hasMoreMap.containsKey(tId)) {
+                            hasMoreMap[tId] = embedded.size >= 12
+                        }
                     }
                 }
-                if (!alreadyPagedOlder) {
-                    if (explicitHasMore != null) {
-                        hasMoreMap[tId] = explicitHasMore
-                    } else if (embedded.isNotEmpty() && !hasMoreMap.containsKey(tId)) {
-                        hasMoreMap[tId] = embedded.size >= 50
-                    }
-                }
-            }
 
-            payload.messages?.forEach { (threadId, list) ->
-                mergeSnapshotThread(threadId, list, explicitHasMore = null)
-            }
-            bots.forEach { bot ->
-                mergeSnapshotThread(bot.effectiveThreadId(), bot.messages.orEmpty(), bot.hasMore)
-            }
-            groups.forEach { group ->
-                mergeSnapshotThread(group.threadId, group.messages.orEmpty(), group.hasMore)
-            }
-            val fetchedModels = api.fetchModels(conn).getOrDefault(_state.value.availableModels)
-            val models = mergeKnownModels(fetchedModels, bots)
-            val routinesResp = api.fetchRoutines(conn).getOrNull()
-            val pending = computePendingApprovals(bots, mergedMessages)
-            _state.update { current ->
-                val activeThreads = current.activeThreadByBot.toMutableMap()
-                bots.forEach { b ->
-                    val chosen = activeThreads[b.id]
-                    val knownIds = b.allTasksSorted().map { it.threadId }.toSet()
-                    if (chosen.isNullOrBlank() || chosen !in knownIds) {
-                        activeThreads[b.id] = b.effectiveThreadId()
-                    }
+                payload.messages?.forEach { (threadId, list) ->
+                    mergeSnapshotThread(threadId, list, explicitHasMore = null)
                 }
-                current.copy(
-                    isRefreshing = false,
-                    connectionState = ConnectionState.CONNECTED,
-                    statusMessage = "已连接 ${conn.name}",
-                    bots = bots,
-                    groups = groups,
-                    messagesByThread = mergedMessages,
-                    activeThreadByBot = activeThreads,
-                    hasMoreByThread = hasMoreMap,
-                    pendingApprovals = pending,
-                    availableModels = models,
-                    routines = routinesResp?.routines ?: current.routines,
-                    routineRuns = mergeRoutineRuns(routinesResp?.runs, routinesResp?.history, current.routineRuns),
-                    lastSyncAt = System.currentTimeMillis()
-                )
+                bots.forEach { bot ->
+                    mergeSnapshotThread(bot.effectiveThreadId(), bot.messages.orEmpty(), bot.hasMore)
+                }
+                groups.forEach { group ->
+                    mergeSnapshotThread(group.threadId, group.messages.orEmpty(), group.hasMore)
+                }
+
+                val pending = computePendingApprovals(bots, mergedMessages)
+                val preliminaryModels = mergeKnownModels(_state.value.availableModels, bots)
+
+                // Publish bots, groups, and messages IMMEDIATELY without waiting on models/routines
+                _state.update { current ->
+                    val activeThreads = current.activeThreadByBot.toMutableMap()
+                    bots.forEach { b ->
+                        val chosen = activeThreads[b.id]
+                        val knownIds = b.allTasksSorted().map { it.threadId }.toSet()
+                        if (chosen.isNullOrBlank() || chosen !in knownIds) {
+                            activeThreads[b.id] = b.effectiveThreadId()
+                        }
+                    }
+                    current.copy(
+                        isRefreshing = false,
+                        isInitialLoading = false,
+                        connectionState = ConnectionState.CONNECTED,
+                        statusMessage = "已连接 ${conn.name}",
+                        bots = bots,
+                        groups = groups,
+                        messagesByThread = mergedMessages,
+                        activeThreadByBot = activeThreads,
+                        hasMoreByThread = hasMoreMap,
+                        pendingApprovals = pending,
+                        availableModels = preliminaryModels,
+                        lastSyncAt = syncNow
+                    )
+                }
+
+                val fetchedModels = modelsDeferred.await().getOrDefault(_state.value.availableModels)
+                val models = mergeKnownModels(fetchedModels, bots)
+                val routinesResp = routinesDeferred.await().getOrNull()
+                _state.update { current ->
+                    current.copy(
+                        availableModels = models,
+                        routines = routinesResp?.routines ?: current.routines,
+                        routineRuns = mergeRoutineRuns(routinesResp?.runs, routinesResp?.history, current.routineRuns)
+                    )
+                }
+                scheduleSaveSnapshot()
+                Result.success(Unit)
             }
-            Result.success(Unit)
         } finally {
-            _state.update { it.copy(isRefreshing = false) }
+            _state.update { it.copy(isRefreshing = false, isInitialLoading = false) }
         }
     }
 
-    suspend fun loadThreadHistory(threadId: String, loadOlder: Boolean = false): Result<Unit> {
+    suspend fun loadThreadHistoryIfNeeded(threadId: String, maxAgeMs: Long = 10_000L): Result<Unit> {
+        val conn = _state.value.activeConnection ?: return Result.failure(IllegalStateException("未连接"))
+        if (conn.isDemo || threadId.isBlank()) return Result.success(Unit)
+        val hasMsgs = !_state.value.messagesByThread[threadId].isNullOrEmpty()
+        val age = System.currentTimeMillis() - (lastThreadSyncAt[threadId] ?: 0L)
+        if (hasMsgs && age < maxAgeMs) {
+            return Result.success(Unit)
+        }
+        return loadThreadHistory(threadId, loadOlder = false, limit = 35)
+    }
+
+    suspend fun loadThreadHistory(
+        threadId: String,
+        loadOlder: Boolean = false,
+        limit: Int = if (loadOlder) 50 else 35
+    ): Result<Unit> {
         val conn = _state.value.activeConnection ?: return Result.failure(IllegalStateException("未连接"))
         if (conn.isDemo || threadId.isBlank()) return Result.success(Unit)
         if (loadOlder) {
             if (_state.value.loadingOlderThreads.contains(threadId)) return Result.success(Unit)
             if (_state.value.hasMoreByThread[threadId] == false) return Result.success(Unit)
             _state.update { it.copy(loadingOlderThreads = it.loadingOlderThreads + threadId) }
+        } else {
+            _state.update { it.copy(loadingThreads = it.loadingThreads + threadId) }
         }
         return try {
             val existing = _state.value.messagesByThread[threadId].orEmpty()
@@ -401,10 +569,11 @@ class MausRepository(
                 } else if (!loadOlder) {
                     oldestCursorByThread.remove(threadId)
                 }
+                lastThreadSyncAt[threadId] = System.currentTimeMillis()
                 val nextHasMore = if (loadOlder) {
                     (resp.hasMore == true) && fetched.isNotEmpty() && combined.size > existing.size
                 } else {
-                    resp.hasMore ?: (fetched.size >= 50)
+                    resp.hasMore ?: (fetched.size >= limit)
                 }
                 _state.update { current ->
                     val map = current.messagesByThread.toMutableMap()
@@ -415,9 +584,12 @@ class MausRepository(
                         pendingApprovals = computePendingApprovals(current.bots, map)
                     )
                 }
+                if (!loadOlder) {
+                    scheduleSaveSnapshot()
+                }
             }
 
-            val res = api.fetchMessages(conn, threadId, limit = 50, before = beforeId)
+            val res = api.fetchMessages(conn, threadId, limit = limit, before = beforeId)
             if (res.isSuccess) {
                 applyFetchedPage(res.getOrThrow())
                 Result.success(Unit)
@@ -428,7 +600,7 @@ class MausRepository(
                         isServerCursorableMessage(it) && it.id != beforeId
                     }?.id
                     if (fallbackId != null) {
-                        val retryRes = api.fetchMessages(conn, threadId, limit = 50, before = fallbackId)
+                        val retryRes = api.fetchMessages(conn, threadId, limit = limit, before = fallbackId)
                         if (retryRes.isSuccess) {
                             applyFetchedPage(retryRes.getOrThrow())
                             return Result.success(Unit)
@@ -446,6 +618,8 @@ class MausRepository(
         } finally {
             if (loadOlder) {
                 _state.update { it.copy(loadingOlderThreads = it.loadingOlderThreads - threadId) }
+            } else {
+                _state.update { it.copy(loadingThreads = it.loadingThreads - threadId) }
             }
         }
     }
@@ -481,7 +655,9 @@ class MausRepository(
                 api.selectBotTask(conn, botId, threadId).onSuccess { updatedBot ->
                     if (updatedBot != null) applyUpdatedBot(updatedBot)
                 }
-                loadThreadHistory(threadId, loadOlder = false)
+            }
+            scope.launch {
+                loadThreadHistoryIfNeeded(threadId)
             }
         }
     }

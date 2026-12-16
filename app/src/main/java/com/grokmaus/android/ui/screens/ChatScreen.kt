@@ -329,6 +329,15 @@ fun ChatScreen(
     val reversedFeedItems = remember(feedItems) {
         feedItems.asReversed()
     }
+    val reversedFeedKeys = remember(reversedFeedItems) {
+        val counts = HashMap<String, Int>(reversedFeedItems.size)
+        reversedFeedItems.map { item ->
+            val base = item.itemKey
+            val count = counts[base] ?: 0
+            counts[base] = count + 1
+            if (count == 0) base else "${base}_dup$count"
+        }
+    }
 
     var inputText by remember(threadId) {
         mutableStateOf(uiState.draftsByThread[threadId].orEmpty())
@@ -617,6 +626,24 @@ fun ChatScreen(
                     .weight(1f)
                     .fillMaxWidth()
             ) {
+                if (reversedFeedItems.isEmpty() && uiState.loadingThreads.contains(threadId)) {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.2.dp,
+                            color = secondaryText,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Text(
+                            text = "正在加载会话记录...",
+                            color = secondaryText,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
                 LazyColumn(
                     state = listState,
                     reverseLayout = true,
@@ -662,7 +689,7 @@ fun ChatScreen(
                         }
                     }
 
-                itemsIndexed(reversedFeedItems, key = { index, item -> "${item.itemKey}_$index" }) { index, feedItem ->
+                itemsIndexed(reversedFeedItems, key = { index, _ -> reversedFeedKeys[index] }) { index, feedItem ->
                     val olderItem = reversedFeedItems.getOrNull(index + 1)
                     val newerItem = reversedFeedItems.getOrNull(index - 1)
                     val olderAt = olderItem?.timestamp ?: 0L

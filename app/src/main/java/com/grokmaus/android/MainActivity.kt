@@ -335,11 +335,11 @@ class MainActivity : ComponentActivity() {
                                         onOpenBot = { bot ->
                                             val tid = uiState.activeThreadByBot[bot.id] ?: bot.effectiveThreadId()
                                             scope.launch { repo.markBotRead(bot.id, tid) }
-                                            scope.launch { repo.loadThreadHistory(tid) }
+                                            scope.launch { repo.loadThreadHistoryIfNeeded(tid) }
                                             route = AppRoute.Chat(bot.id, tid)
                                         },
                                         onOpenGroup = { group ->
-                                            scope.launch { repo.loadThreadHistory(group.threadId) }
+                                            scope.launch { repo.loadThreadHistoryIfNeeded(group.threadId) }
                                             route = AppRoute.Chat(group.id, group.threadId)
                                         },
                                         onOpenTaskCenter = { route = AppRoute.TaskCenter },
@@ -652,7 +652,6 @@ class MainActivity : ComponentActivity() {
                                         onOpenThread = { botId, threadId, focusId ->
                                             if (botId.isNotBlank()) {
                                                 repo.selectBotThread(botId, threadId)
-                                                scope.launch { repo.loadThreadHistory(threadId) }
                                                 route = AppRoute.Chat(botId, threadId, focusId, returnToTaskCenter = true)
                                             }
                                         },
@@ -717,7 +716,7 @@ class MainActivity : ComponentActivity() {
                                         },
                                         onOpenBot = { bot ->
                                             val tid = uiState.activeThreadByBot[bot.id] ?: bot.effectiveThreadId()
-                                            scope.launch { repo.loadThreadHistory(tid) }
+                                            scope.launch { repo.loadThreadHistoryIfNeeded(tid) }
                                             route = AppRoute.Chat(
                                                 bot.id,
                                                 tid,

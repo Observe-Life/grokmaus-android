@@ -35,15 +35,16 @@ class MausVoiceManager(
 
     private var mediaPlayer: MediaPlayer? = null
     private var localTts: TextToSpeech? = null
+    @Volatile
+    private var localTtsInitStarted = false
+    @Volatile
     private var localTtsReady = false
     private var pendingLocalSpeech: Pair<String, String>? = null
     private var generation = 0
 
-    init {
-        initLocalTts()
-    }
-
-    private fun initLocalTts() {
+    private fun ensureLocalTtsInitialized() {
+        if (localTtsInitStarted) return
+        localTtsInitStarted = true
         localTts = TextToSpeech(context.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 val res = localTts?.setLanguage(Locale.CHINA)
@@ -167,6 +168,7 @@ class MausVoiceManager(
     }
 
     private fun speakWithLocalTts(messageId: String, cleanText: String) {
+        ensureLocalTtsInitialized()
         if (!localTtsReady) {
             pendingLocalSpeech = messageId to cleanText
             return
@@ -198,6 +200,8 @@ class MausVoiceManager(
         stopSpeaking()
         runCatching { localTts?.shutdown() }
         localTts = null
+        localTtsInitStarted = false
+        localTtsReady = false
     }
 
     companion object {

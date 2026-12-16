@@ -90,9 +90,13 @@ class MausApiClient {
             }
         }
 
-    suspend fun fetchBots(conn: ServerConnection): Result<BotsResponse> = withContext(Dispatchers.IO) {
+    suspend fun fetchBots(
+        conn: ServerConnection,
+        messages: Int = 25,
+        tail: Int = 12
+    ): Result<BotsResponse> = withContext(Dispatchers.IO) {
         runCatching {
-            val req = authedBuilder(conn, "/api/bots?messages=50").get().build()
+            val req = authedBuilder(conn, "/api/bots?messages=$messages&tail=$tail").get().build()
             executeJson(req)
         }
     }
@@ -493,7 +497,9 @@ class MausApiClient {
             }
 
             fetchAndCollect("/api/instances")
-            fetchAndCollect("/api/models")
+            if (collected.isEmpty()) {
+                fetchAndCollect("/api/models")
+            }
             if (collected.isEmpty()) {
                 fetchAndCollect("/api/config")
             }

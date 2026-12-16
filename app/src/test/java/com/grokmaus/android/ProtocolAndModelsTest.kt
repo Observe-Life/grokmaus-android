@@ -14,6 +14,7 @@ import com.grokmaus.android.data.RoutinesResponse
 import com.grokmaus.android.data.SearchResponse
 import com.grokmaus.android.data.ServerConnection
 import com.grokmaus.android.data.ServerEventFrame
+import com.grokmaus.android.data.StartupSnapshot
 import com.grokmaus.android.data.VoiceOption
 import com.grokmaus.android.data.WireAttachment
 import com.grokmaus.android.data.WireBot
@@ -948,5 +949,25 @@ class ProtocolAndModelsTest {
         val (ewTall, ehTall) = computeImageBubbleSizeDp(200, 2000, maxWidthDp = maxW)
         assertTrue(ewTall >= 108f && ewTall <= maxW)
         assertEquals(300f, ehTall, 0.5f)
+    }
+
+    @Test
+    fun startupSnapshot_roundTripsCleanly() {
+        val snap = StartupSnapshot(
+            connectionId = "conn_1",
+            bots = listOf(WireBot(id = "bot_1", name = "Chief", threadId = "t_1")),
+            messagesByThread = mapOf(
+                "t_1" to listOf(WireMessage(id = "m_1", role = "bot", kind = "text", text = "Ready", at = 1234L))
+            ),
+            activeThreadByBot = mapOf("bot_1" to "t_1"),
+            hasMoreByThread = mapOf("t_1" to true),
+            savedAt = 9999L
+        )
+        val encoded = MausJson.encodeToString(StartupSnapshot.serializer(), snap)
+        val decoded = MausJson.decodeFromString(StartupSnapshot.serializer(), encoded)
+        assertEquals("conn_1", decoded.connectionId)
+        assertEquals(1, decoded.bots.size)
+        assertEquals("Ready", decoded.messagesByThread["t_1"]?.firstOrNull()?.text)
+        assertEquals(true, decoded.hasMoreByThread["t_1"])
     }
 }
