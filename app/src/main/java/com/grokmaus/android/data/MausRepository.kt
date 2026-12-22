@@ -92,6 +92,8 @@ class MausRepository(
     }
     @Volatile
     private var saveSnapshotJob: Job? = null
+    @Volatile
+    private var lastStreamingThreadId: String? = null
     private val imageCacheDir: File by lazy {
         File(context.cacheDir, "maus_img_cache").apply { mkdirs() }
     }
@@ -1665,6 +1667,9 @@ class MausRepository(
                     )
                 }
                 if (frame.resumed != true) {
+                    // M10：重连且会话未续（对照 MyMaus workspace.dart:595 needsRefresh 分支）——
+                    // 全量刷新前先清各线程残留的半截流式气泡，避免断线前的旧文本留存。
+                    _streamingByThread.update { emptyMap() }
                     scope.launch { refreshFromServer() }
                 }
             }
@@ -1691,16 +1696,14 @@ class MausRepository(
                         current.copy(bots = newList)
                     }
                 }
-                // bot 帧会话不忙（S1）：对照 MyMaus workspace.dart:728，终止事件丢失时兜底清流式缓冲。
+                // bot 帧会话不忙（S1/M11）：终止事件丢失时兜底清流式缓冲。busy 帧不携带 threadId，
+                // 只清最近真正收到 content.delta 的那一个线程（对照 MyMaus workspace.dart:728 只清
+                // 当前在流式的会话），不按 bot 全量清，避免误清其它 task 线程的在途气泡。
                 if (bot.busy == false) {
-                    val threads = buildSet {
-                        add(bot.effectiveThreadId())
-                        bot.tasks.orEmpty().forEach { t -> if (t.threadId.isNotBlank()) add(t.threadId) }
-                    }
-                    _streamingByThread.update { cur ->
-                        var next = cur
-                        for (t in threads) next = clearStreamingReply(next, t)
-                        next
+                    val streamingTid = lastStreamingThreadId
+                    if (streamingTid != null) {
+                        _streamingByThread.update { clearStreamingReply(it, streamingTid) }
+                        lastStreamingThreadId = null
                     }
                 }
             }
@@ -1758,6 +1761,7 @@ class MausRepository(
                 // 流式对账：权威的全量 assistant 文本帧到达，替换（清掉）流式缓冲。
                 if (isAuthoritativeAssistantText(msg)) {
                     _streamingByThread.update { clearStreamingReply(it, tId) }
+                    if (lastStreamingThreadId == tId) lastStreamingThreadId = null
                 }
             }
             "runtime" -> {
@@ -1776,11 +1780,15 @@ class MausRepository(
                             val next = applyContentDelta(current[tId], streamKind, delta, deltaMsgId)
                             if (next != null) current + (tId to next) else current
                         }
+                        if (streamKind == "assistant_text" && !delta.isNullOrEmpty()) {
+                            lastStreamingThreadId = tId
+                        }
                         return
                     }
                     "turn.completed", "turn.failed", "turn.aborted" -> {
                         // 回合终止：权威 message 帧已（或将）对账，清掉流式缓冲。
                         _streamingByThread.update { clearStreamingReply(it, tId) }
+                        if (lastStreamingThreadId == tId) lastStreamingThreadId = null
                     }
                 }
                 _state.update { current ->

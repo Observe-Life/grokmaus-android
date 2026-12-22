@@ -160,6 +160,8 @@ import com.grokmaus.android.data.WireAttachment
 import com.grokmaus.android.data.WireBot
 import com.grokmaus.android.data.WireMessage
 import com.grokmaus.android.data.orderModelsWithSelectedFirst
+import com.grokmaus.android.ui.STREAM_THROTTLE_MS
+import com.grokmaus.android.ui.StreamingThrottle
 import com.grokmaus.android.ui.components.AnchorHorizontalAlign
 import com.grokmaus.android.ui.components.AnchoredDropPopup
 import com.grokmaus.android.ui.components.AnchoredMessageReactionMenu
@@ -427,13 +429,21 @@ fun ChatScreen(
 
     val listState = rememberLazyListState()
     val liveSteps = uiState.liveStepsByThread[threadId].orEmpty()
-    // S5：流式回复不再随 AppUiState 整份下发，单独订阅本 thread 的缓冲并按 60ms 尾沿节流
-    // （collectLatest+delay：新 delta 到来取消未完成的等待，始终应用最新值，只重组这一个气泡）。
+    // S5：流式回复不再随 AppUiState 整份下发，单独订阅本 thread 的缓冲，只重组这一个气泡。
+    // B8：前沿节流——首值立即上屏（先赋值再等待），窗口内后续增量等窗口走完作尾沿补发，
+    // 终值必达；不做「先 delay 再赋值」（相邻 delta <60ms 时等待被逐次取消，整轮饿死）。
+    val streamThrottle = remember(threadId) { StreamingThrottle(STREAM_THROTTLE_MS) }
     var streamingReply by remember(threadId) { mutableStateOf<StreamingReply?>(null) }
     LaunchedEffect(streamingReplies, threadId) {
         streamingReplies.map { it[threadId] }.collectLatest { value ->
-            delay(60)
-            streamingReply = value
+            if (value == null || streamThrottle.tryBeginEmission(System.currentTimeMillis())) {
+                streamingReply = value
+                delay(STREAM_THROTTLE_MS)
+            } else {
+                delay(STREAM_THROTTLE_MS)
+                streamingReply = value
+                streamThrottle.completeTrailingEmission(System.currentTimeMillis())
+            }
         }
     }
     val showScrollToBottom by remember {
@@ -710,7 +720,9 @@ fun ChatScreen(
                         }
                     }
 
-                if (streamingReply != null && streamingReply.text.isNotBlank()) {
+                // B7：streamingReply 是 by remember 委托属性，Kotlin 不对其 smart cast，先落局部 val。
+                val sr = streamingReply
+                if (sr != null && sr.text.isNotBlank()) {
                     item(key = "streaming_reply") {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
                             Box(
@@ -721,7 +733,7 @@ fun ChatScreen(
                                     .padding(horizontal = 15.dp, vertical = 10.dp)
                             ) {
                                 SimpleMarkdownText(
-                                    markdown = streamingReply.text,
+                                    markdown = sr.text,
                                     textColor = primaryText,
                                     isUserBubble = false
                                 )
