@@ -92,8 +92,9 @@ class MausRepository(
     }
     @Volatile
     private var saveSnapshotJob: Job? = null
-    @Volatile
-    private var lastStreamingThreadId: String? = null
+    // M13：流式线程按 bot 记账（botId → threadId）。全局单槽会让任一 bot 的 busy==false
+    // 帧误清其它 bot 正在流式的气泡；delta 时用 bots 反查归属，busy 帧只清该 bot 自己的线程。
+    private val streamingThreadByBot = ConcurrentHashMap<String, String>()
     private val imageCacheDir: File by lazy {
         File(context.cacheDir, "maus_img_cache").apply { mkdirs() }
     }
@@ -121,6 +122,17 @@ class MausRepository(
     // ChatScreen 按 threadId 订阅并节流，避免整屏重组与整段 markdown 重解析。
     private val _streamingByThread = MutableStateFlow<Map<String, StreamingReply>>(emptyMap())
     val streamingByThread: StateFlow<Map<String, StreamingReply>> = _streamingByThread.asStateFlow()
+
+    /** 连接级重置（S1/M13）：清空流式缓冲与按 bot 记账，防止跨连接/断线残留。 */
+    private fun resetStreamingBuffers() {
+        _streamingByThread.value = emptyMap()
+        streamingThreadByBot.clear()
+    }
+
+    /** 权威帧/回合终止/打断后的记账清理（M13）：移除所有指向该线程的记账项。 */
+    private fun forgetStreamingThread(threadId: String) {
+        streamingThreadByBot.entries.removeIf { it.value == threadId }
+    }
 
     init {
         restoreInitialState()
@@ -288,7 +300,7 @@ class MausRepository(
             )
         }
         // 连接级状态重置（S1）：流式缓冲一并清空，防止跨连接/断线残留。
-        _streamingByThread.value = emptyMap()
+        resetStreamingBuffers()
     }
 
     suspend fun pairWithInvite(invite: ParsedPairingInvite): Result<ServerConnection> {
@@ -345,7 +357,7 @@ class MausRepository(
                 pendingApprovals = emptyList()
             )
         }
-        _streamingByThread.value = emptyMap()
+        resetStreamingBuffers()
         refreshFromServer()
     }
 
@@ -373,7 +385,7 @@ class MausRepository(
                 pendingApprovals = emptyList()
             )
         }
-        _streamingByThread.value = emptyMap()
+        resetStreamingBuffers()
         scope.launch { refreshFromServer() }
     }
 
@@ -404,7 +416,7 @@ class MausRepository(
                         pendingApprovals = emptyList()
                     )
                 }
-                _streamingByThread.value = emptyMap()
+                resetStreamingBuffers()
             }
         } else {
             _state.update { it.copy(connections = remaining) }
@@ -941,6 +953,7 @@ class MausRepository(
         if (result.isSuccess) {
             // 打断成功（S1）：终止事件可能不再到达，兜底清流式缓冲。
             _streamingByThread.update { clearStreamingReply(it, threadId) }
+            forgetStreamingThread(threadId)
         }
         return result
     }
@@ -1668,8 +1681,9 @@ class MausRepository(
                 }
                 if (frame.resumed != true) {
                     // M10：重连且会话未续（对照 MyMaus workspace.dart:595 needsRefresh 分支）——
-                    // 全量刷新前先清各线程残留的半截流式气泡，避免断线前的旧文本留存。
-                    _streamingByThread.update { emptyMap() }
+                    // 全量刷新前先清各线程残留的半截流式气泡与过期 liveSteps，避免断线前的旧状态留存。
+                    resetStreamingBuffers()
+                    _state.update { it.copy(liveStepsByThread = emptyMap()) }
                     scope.launch { refreshFromServer() }
                 }
             }
@@ -1696,14 +1710,13 @@ class MausRepository(
                         current.copy(bots = newList)
                     }
                 }
-                // bot 帧会话不忙（S1/M11）：终止事件丢失时兜底清流式缓冲。busy 帧不携带 threadId，
-                // 只清最近真正收到 content.delta 的那一个线程（对照 MyMaus workspace.dart:728 只清
-                // 当前在流式的会话），不按 bot 全量清，避免误清其它 task 线程的在途气泡。
+                // bot 帧会话不忙（S1/M11/M13）：终止事件丢失时兜底清流式缓冲。busy 帧不携带
+                // threadId，按 bot 记账只清该 bot 自己最近在流式的线程（对照 MyMaus
+                // workspace.dart:728 只清当前会话），不影响其它 bot 的在途气泡。
                 if (bot.busy == false) {
-                    val streamingTid = lastStreamingThreadId
+                    val streamingTid = streamingThreadByBot.remove(bot.id)
                     if (streamingTid != null) {
                         _streamingByThread.update { clearStreamingReply(it, streamingTid) }
-                        lastStreamingThreadId = null
                     }
                 }
             }
@@ -1761,7 +1774,7 @@ class MausRepository(
                 // 流式对账：权威的全量 assistant 文本帧到达，替换（清掉）流式缓冲。
                 if (isAuthoritativeAssistantText(msg)) {
                     _streamingByThread.update { clearStreamingReply(it, tId) }
-                    if (lastStreamingThreadId == tId) lastStreamingThreadId = null
+                    forgetStreamingThread(tId)
                 }
             }
             "runtime" -> {
@@ -1781,14 +1794,14 @@ class MausRepository(
                             if (next != null) current + (tId to next) else current
                         }
                         if (streamKind == "assistant_text" && !delta.isNullOrEmpty()) {
-                            lastStreamingThreadId = tId
+                            ownerBotIdOfThread(_state.value.bots, tId)?.let { streamingThreadByBot[it] = tId }
                         }
                         return
                     }
                     "turn.completed", "turn.failed", "turn.aborted" -> {
                         // 回合终止：权威 message 帧已（或将）对账，清掉流式缓冲。
                         _streamingByThread.update { clearStreamingReply(it, tId) }
-                        if (lastStreamingThreadId == tId) lastStreamingThreadId = null
+                        forgetStreamingThread(tId)
                     }
                 }
                 _state.update { current ->
@@ -2128,6 +2141,15 @@ class MausRepository(
                 text = if (startNewBuffer) delta else current?.text.orEmpty() + delta
             )
         }
+
+        /** 流式线程归属（纯函数，供单元测试；M13）：反查 threadId 属于哪个 bot；反查不到返回 null（不记账）。 */
+        fun ownerBotIdOfThread(bots: List<WireBot>, threadId: String): String? =
+            bots.firstOrNull { bot ->
+                bot.id == threadId ||
+                    bot.threadId == threadId ||
+                    bot.mainThreadId == threadId ||
+                    bot.tasks.orEmpty().any { it.threadId == threadId }
+            }?.id
 
         /**
          * 流式对账（纯函数，供单元测试；S2）：对照 MyMaus workspace.dart:748，role 必须是 bot；

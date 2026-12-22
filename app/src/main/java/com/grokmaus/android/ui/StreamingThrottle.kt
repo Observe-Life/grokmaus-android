@@ -1,5 +1,10 @@
 package com.grokmaus.android.ui
 
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.flow
+
 /** 流式回复的节流窗口（毫秒）。 */
 const val STREAM_THROTTLE_MS = 60L
 
@@ -26,3 +31,27 @@ class StreamingThrottle(private val intervalMs: Long) {
         lastEmitAt = now
     }
 }
+
+/**
+ * 前沿节流 Flow 算子（B8 编排层抽取，可 JVM 虚拟时间单测）：首值立即发射并占住窗口；
+ * 窗口内的后续值不丢弃，等窗口走完作尾沿补发，终值必达。[bypass] 的值（如清空信号）
+ * 立即发射不节流。[clock] 由调用方注入（Android 侧传 SystemClock.elapsedRealtime 单调钟）。
+ */
+fun <T> Flow<T>.throttledLeading(
+    intervalMs: Long,
+    clock: () -> Long,
+    bypass: (T) -> Boolean = { false },
+): Flow<T> = flow {
+    val throttle = StreamingThrottle(intervalMs)
+    collectLatest { value ->
+        if (bypass(value) || throttle.tryBeginEmission(clock())) {
+            emit(value)
+            delay(intervalMs)
+        } else {
+            delay(intervalMs)
+            emit(value)
+            throttle.completeTrailingEmission(clock())
+        }
+    }
+}
+

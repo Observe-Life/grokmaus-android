@@ -2,6 +2,7 @@ package com.grokmaus.android.ui.screens
 
 import android.Manifest
 import android.app.Activity
+import android.os.SystemClock
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -161,7 +162,7 @@ import com.grokmaus.android.data.WireBot
 import com.grokmaus.android.data.WireMessage
 import com.grokmaus.android.data.orderModelsWithSelectedFirst
 import com.grokmaus.android.ui.STREAM_THROTTLE_MS
-import com.grokmaus.android.ui.StreamingThrottle
+import com.grokmaus.android.ui.throttledLeading
 import com.grokmaus.android.ui.components.AnchorHorizontalAlign
 import com.grokmaus.android.ui.components.AnchoredDropPopup
 import com.grokmaus.android.ui.components.AnchoredMessageReactionMenu
@@ -283,6 +284,9 @@ internal fun computeImageBubbleSizeDp(
     }
 }
 
+/** S5/N5：共享的空流式缓冲默认值，避免每个调用点新建一个默认 flow。 */
+private val EmptyStreamingReplies: StateFlow<Map<String, StreamingReply>> = MutableStateFlow(emptyMap())
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ChatScreen(
@@ -293,7 +297,7 @@ fun ChatScreen(
     incomingSharedUris: List<Uri> = emptyList(),
     onConsumeIncomingShare: () -> Unit = {},
     uiState: AppUiState,
-    streamingReplies: StateFlow<Map<String, StreamingReply>> = MutableStateFlow(emptyMap()),
+    streamingReplies: StateFlow<Map<String, StreamingReply>> = EmptyStreamingReplies,
     voiceManager: MausVoiceManager,
     buildAttachmentUrl: (String) -> String?,
     getCachedImageBitmap: (String) -> Bitmap? = { null },
@@ -430,21 +434,16 @@ fun ChatScreen(
     val listState = rememberLazyListState()
     val liveSteps = uiState.liveStepsByThread[threadId].orEmpty()
     // S5：流式回复不再随 AppUiState 整份下发，单独订阅本 thread 的缓冲，只重组这一个气泡。
-    // B8：前沿节流——首值立即上屏（先赋值再等待），窗口内后续增量等窗口走完作尾沿补发，
-    // 终值必达；不做「先 delay 再赋值」（相邻 delta <60ms 时等待被逐次取消，整轮饿死）。
-    val streamThrottle = remember(threadId) { StreamingThrottle(STREAM_THROTTLE_MS) }
+    // B8：前沿节流抽成 Flow 算子 throttledLeading（首值立即上屏，窗口内后续增量作尾沿补发，
+    // 终值必达）；N1：用 elapsedRealtime 单调时钟，墙钟回拨不会打乱窗口判定；
+    // N5：distinctUntilChanged 挡掉其它线程的缓冲变更，不重置本线程的收集。
     var streamingReply by remember(threadId) { mutableStateOf<StreamingReply?>(null) }
     LaunchedEffect(streamingReplies, threadId) {
-        streamingReplies.map { it[threadId] }.collectLatest { value ->
-            if (value == null || streamThrottle.tryBeginEmission(System.currentTimeMillis())) {
-                streamingReply = value
-                delay(STREAM_THROTTLE_MS)
-            } else {
-                delay(STREAM_THROTTLE_MS)
-                streamingReply = value
-                streamThrottle.completeTrailingEmission(System.currentTimeMillis())
-            }
-        }
+        streamingReplies
+            .map { it[threadId] }
+            .distinctUntilChanged()
+            .throttledLeading(STREAM_THROTTLE_MS, clock = { SystemClock.elapsedRealtime() }, bypass = { it == null })
+            .collect { streamingReply = it }
     }
     val showScrollToBottom by remember {
         derivedStateOf {

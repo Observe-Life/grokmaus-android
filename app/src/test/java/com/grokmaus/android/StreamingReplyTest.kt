@@ -3,7 +3,9 @@ package com.grokmaus.android
 import com.grokmaus.android.data.MausJson
 import com.grokmaus.android.data.MausRepository
 import com.grokmaus.android.data.StreamingReply
+import com.grokmaus.android.data.WireBot
 import com.grokmaus.android.data.WireMessage
+import com.grokmaus.android.data.WireTask
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -113,5 +115,20 @@ class StreamingReplyTest {
         assertFalse(MausRepository.isAuthoritativeAssistantText(botText("")))
         assertFalse(MausRepository.isAuthoritativeAssistantText(botText(null)))
         assertFalse(MausRepository.isAuthoritativeAssistantText(botText("本地", pending = true)))
+    }
+
+    @Test
+    fun ownerBotIdOfThread_resolvesByBotIdMainAndSubThreads() {
+        // M13：流式线程按 bot 记账，delta 到达时反查归属；反查不到就不记账（busy 帧不清它）。
+        val bot = WireBot(
+            id = "bot_a",
+            threadId = "th_main",
+            tasks = listOf(WireTask(threadId = "th_sub1"), WireTask(threadId = "th_sub2"))
+        )
+        assertEquals("bot_a", MausRepository.ownerBotIdOfThread(listOf(bot), "bot_a"))
+        assertEquals("bot_a", MausRepository.ownerBotIdOfThread(listOf(bot), "th_main"))
+        assertEquals("bot_a", MausRepository.ownerBotIdOfThread(listOf(bot), "th_sub2"))
+        assertNull(MausRepository.ownerBotIdOfThread(listOf(bot), "th_other_bot"))
+        assertNull(MausRepository.ownerBotIdOfThread(emptyList(), "th_main"))
     }
 }
