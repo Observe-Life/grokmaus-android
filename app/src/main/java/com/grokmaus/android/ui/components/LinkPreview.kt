@@ -341,11 +341,12 @@ internal fun firstPreviewableLink(markdown: String): String? {
         val url = it.groupValues[1]
         if (previewEligible(url, image = false)) return url
     }
-    Regex("https://[^\\s)\\]<>\"']+", RegexOption.IGNORE_CASE).findAll(withoutCode).forEach { match ->
-        // 裸链接统一裁掉尾部标点：中文回答里链接后紧跟句号/括号极常见（含全角）。
-        val trailingPunct = Regex("[。、，；：！？）」』】》＞”’.,;:!?\\)\\]}>+'\\\"]+$")
-        val url = match.value.replace(trailingPunct, "")
+    // 裸链接按 URL 合法字符集收窄：中文/全角标点天然不会吞进来（中文回答里链接后紧跟
+    // 「。」「，如下。」这类文本极常见），再裁尾部 ASCII 句读标点。
+    Regex("https://[A-Za-z0-9._~:/?#\\[\\]@!&'()*+,;=%$-]+", RegexOption.IGNORE_CASE).findAll(withoutCode).forEach { match ->
+        val url = match.value.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}', '\'', '"', '>')
         if (previewEligible(url, image = false)) return url
+    }
     }
     return null
 }
