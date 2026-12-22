@@ -1794,7 +1794,7 @@ class MausRepository(
                             if (next != null) current + (tId to next) else current
                         }
                         if (streamKind == "assistant_text" && !delta.isNullOrEmpty()) {
-                            ownerBotIdOfThread(_state.value.bots, tId)?.let { streamingThreadByBot[it] = tId }
+                            ownerBotIdOfThread(_state.value.bots, _state.value.groups, tId)?.let { streamingThreadByBot[it] = tId }
                         }
                         return
                     }
@@ -2142,14 +2142,20 @@ class MausRepository(
             )
         }
 
-        /** 流式线程归属（纯函数，供单元测试；M13）：反查 threadId 属于哪个 bot；反查不到返回 null（不记账）。 */
-        fun ownerBotIdOfThread(bots: List<WireBot>, threadId: String): String? =
+        /**
+         * 流式线程归属（纯函数，供单元测试；M13/M14）：反查 threadId 属于哪个 bot；反查不到返回
+         * null（不记账）。groups 一并参与反查（M14）：群聊线程在 MainActivity 侧合成 WireBot
+         * （id = group.id），不在 state.bots 里，busy==false 帧按 group.id 记账清理，否则群聊
+         * 的兜底清理路径失效。bot 优先于 group。
+         */
+        fun ownerBotIdOfThread(bots: List<WireBot>, groups: List<WireGroup>, threadId: String): String? =
             bots.firstOrNull { bot ->
                 bot.id == threadId ||
                     bot.threadId == threadId ||
                     bot.mainThreadId == threadId ||
                     bot.tasks.orEmpty().any { it.threadId == threadId }
             }?.id
+                ?: groups.firstOrNull { group -> group.id == threadId || group.threadId == threadId }?.id
 
         /**
          * 流式对账（纯函数，供单元测试；S2）：对照 MyMaus workspace.dart:748，role 必须是 bot；

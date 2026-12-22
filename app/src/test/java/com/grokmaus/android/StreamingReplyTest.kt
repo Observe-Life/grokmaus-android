@@ -4,6 +4,7 @@ import com.grokmaus.android.data.MausJson
 import com.grokmaus.android.data.MausRepository
 import com.grokmaus.android.data.StreamingReply
 import com.grokmaus.android.data.WireBot
+import com.grokmaus.android.data.WireGroup
 import com.grokmaus.android.data.WireMessage
 import com.grokmaus.android.data.WireTask
 import org.junit.Assert.assertEquals
@@ -125,10 +126,23 @@ class StreamingReplyTest {
             threadId = "th_main",
             tasks = listOf(WireTask(threadId = "th_sub1"), WireTask(threadId = "th_sub2"))
         )
-        assertEquals("bot_a", MausRepository.ownerBotIdOfThread(listOf(bot), "bot_a"))
-        assertEquals("bot_a", MausRepository.ownerBotIdOfThread(listOf(bot), "th_main"))
-        assertEquals("bot_a", MausRepository.ownerBotIdOfThread(listOf(bot), "th_sub2"))
-        assertNull(MausRepository.ownerBotIdOfThread(listOf(bot), "th_other_bot"))
-        assertNull(MausRepository.ownerBotIdOfThread(emptyList(), "th_main"))
+        assertEquals("bot_a", MausRepository.ownerBotIdOfThread(listOf(bot), emptyList(), "bot_a"))
+        assertEquals("bot_a", MausRepository.ownerBotIdOfThread(listOf(bot), emptyList(), "th_main"))
+        assertEquals("bot_a", MausRepository.ownerBotIdOfThread(listOf(bot), emptyList(), "th_sub2"))
+        assertNull(MausRepository.ownerBotIdOfThread(listOf(bot), emptyList(), "th_other_bot"))
+        assertNull(MausRepository.ownerBotIdOfThread(emptyList(), emptyList(), "th_main"))
+    }
+
+    @Test
+    fun ownerBotIdOfThread_resolvesGroupThreads() {
+        // M14：群聊线程不在 bots 里，MainActivity 合成的 WireBot id == group.id，须按 group 反查，
+        // 否则群聊流式气泡失去 busy==false 兜底清理。
+        val group = WireGroup(id = "grp_1", threadId = "th_grp")
+        assertEquals("grp_1", MausRepository.ownerBotIdOfThread(emptyList(), listOf(group), "th_grp"))
+        assertEquals("grp_1", MausRepository.ownerBotIdOfThread(emptyList(), listOf(group), "grp_1"))
+        // bot 优先于 group：同一 threadId 两者都能匹配时归属 bot。
+        val bot = WireBot(id = "bot_a", threadId = "th_grp")
+        assertEquals("bot_a", MausRepository.ownerBotIdOfThread(listOf(bot), listOf(group), "th_grp"))
+        assertNull(MausRepository.ownerBotIdOfThread(emptyList(), listOf(group), "th_unknown"))
     }
 }
