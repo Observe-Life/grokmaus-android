@@ -392,6 +392,7 @@ class MainActivity : ComponentActivity() {
                                             incomingSharedUris = activeShareForChat?.uris.orEmpty(),
                                             onConsumeIncomingShare = { activeShareForChat = null },
                                             uiState = uiState,
+                                            streamingReplies = repo.streamingByThread,
                                             voiceManager = voiceManager,
                                             buildAttachmentUrl = { path -> repo.buildAttachmentUrl(path) },
                                             getCachedImageBitmap = { path -> repo.getCachedImageBitmap(path, activeTid, null) },

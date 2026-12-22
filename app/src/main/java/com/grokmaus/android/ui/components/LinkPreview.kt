@@ -99,25 +99,33 @@ data class LinkPreviewData(
 )
 
 /**
- * 预览资格校验（对照 MyMaus _previewUri）：https、端口 443、无 userinfo、
- * 非 image 时禁止 query（带 token 的签名链接不预览）、host 含点且不是 IP 字面量、长度 ≤2048。
+ * 外链主机白名单（N1，widgetSafeLink 与 previewEligible 共用）：
+ * https、无 userinfo（user@host 一并拦掉）、host 含点、非点分 IPv4 字面量、
+ * 不以点结尾；无点主机（含 https://127.1 这类短写 IP 与 localhost）不放行。
+ */
+internal fun isSafeExternalHost(url: String): Boolean {
+    if (!url.lowercase(Locale.ROOT).startsWith("https://")) return false
+    if (url.length > 2048) return false
+    val authority = url.substring("https://".length).substringBefore('/')
+    if (authority.contains('@')) return false
+    val host = authority.substringBefore(':')
+    if (host.isBlank() || host.endsWith('.') || !host.contains('.')) return false
+    if (host.matches(Regex("^\\d{1,3}(\\.\\d{1,3}){3}$"))) return false
+    // 短写 IP（如 https://127.1）没有合法公网域名形态：host 全由数字和点组成时一并拦掉。
+    if (host.none { it.isLetter() }) return false
+    return true
+}
+
+/**
+ * 预览资格校验（对照 MyMaus _previewUri）：主机规则见 isSafeExternalHost，另要求
+ * 端口 443、非 image 时禁止 query（带 token 的签名链接不预览）。
  */
 internal fun previewEligible(url: String, image: Boolean = false): Boolean {
     if (url.length > 2048) return false
-    val lower = url.lowercase(Locale.ROOT)
-    if (!lower.startsWith("https://")) return false
-    val rest = url.substring("https://".length)
-    val authority = rest.substringBefore('/')
-    val pathAndQuery = rest.removePrefix(authority)
-    if (authority.contains('@')) return false
+    if (!isSafeExternalHost(url)) return false
+    val authority = url.substring("https://".length).substringBefore('/')
+    val pathAndQuery = url.substring("https://".length).removePrefix(authority)
     if (!image && pathAndQuery.substringBefore('#').contains('?')) return false
-    val host = authority.substringBefore(':')
-    if (host.endsWith('.')) return false
-    if (host.contains('.')) {
-        if (host.matches(Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")) || host.contains(':')) return false
-    } else {
-        return false
-    }
     // 对照 MyMaus _previewUri：显式端口必须 443（不带端口视为默认 443）。
     if (authority.contains(':') && authority.substringAfter(':') != "443") return false
     return true

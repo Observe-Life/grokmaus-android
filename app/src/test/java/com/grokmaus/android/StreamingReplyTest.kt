@@ -1,5 +1,6 @@
 package com.grokmaus.android
 
+import com.grokmaus.android.data.MausJson
 import com.grokmaus.android.data.MausRepository
 import com.grokmaus.android.data.StreamingReply
 import com.grokmaus.android.data.WireMessage
@@ -54,6 +55,53 @@ class StreamingReplyTest {
         val next = MausRepository.applyContentDelta(buffer, "assistant_text", "第二段。", null)!!
         assertEquals("第一段。第二段。", next.text)
         assertEquals("msg_2", next.messageId)
+    }
+
+    @Test
+    fun contentDelta_opensNewBufferWhenMessageIdChanges() {
+        val stale = MausRepository.applyContentDelta(null, "assistant_text", "上一条的后半截", "msg_1")!!
+        val next = MausRepository.applyContentDelta(stale, "assistant_text", "新回答开头", "msg_2")!!
+        // S3：messageId 变了必须新开缓冲，不能把两条回答粘成一段。
+        assertEquals("新回答开头", next.text)
+        assertEquals("msg_2", next.messageId)
+    }
+
+    @Test
+    fun clearStreamingReply_removesOnlyTargetThread() {
+        val streaming = mapOf(
+            "t1" to StreamingReply(messageId = "m1", text = "a"),
+            "t2" to StreamingReply(messageId = "m2", text = "b")
+        )
+        // S1：重置点/打断/bot 帧不忙共用的清理函数，只清目标线程。
+        assertEquals(mapOf("t2" to streaming["t2"]!!), MausRepository.clearStreamingReply(streaming, "t1"))
+        assertEquals(streaming, MausRepository.clearStreamingReply(streaming, null))
+        assertEquals(emptyMap<String, StreamingReply>(), MausRepository.clearStreamingReply(streaming, ""))
+        assertEquals(emptyMap<String, StreamingReply>(), MausRepository.clearStreamingReply(streaming, "t1"))
+    }
+
+    @Test
+    fun authoritativeAssistantText_requiresBotRole() {
+        // S2：role 必须是 bot；tool/system/回执类消息到达不能把流到一半的气泡清掉。
+        assertFalse(MausRepository.isAuthoritativeAssistantText(botText("工具输出").copy(role = "tool")))
+        assertFalse(MausRepository.isAuthoritativeAssistantText(botText("系统").copy(role = "system")))
+        assertFalse(MausRepository.isAuthoritativeAssistantText(botText("hi").copy(role = "user")))
+    }
+
+    @Test
+    fun authoritativeAssistantText_missingKindDecodesAsText() {
+        // S2：服务端省略或传 null 的 kind 字段，按 text 处理（explicitNulls=false 落到默认值）。
+        val nullKind = MausJson.decodeFromString<WireMessage>(
+            "{\"id\":\"m_1\",\"role\":\"bot\",\"kind\":null,\"text\":\"完整回答\"}"
+        )
+        assertTrue(MausRepository.isAuthoritativeAssistantText(nullKind))
+        val noKind = MausJson.decodeFromString<WireMessage>(
+            "{\"id\":\"m_1\",\"role\":\"bot\",\"text\":\"完整回答\"}"
+        )
+        assertTrue(MausRepository.isAuthoritativeAssistantText(noKind))
+        val digest = MausJson.decodeFromString<WireMessage>(
+            "{\"id\":\"m_1\",\"role\":\"bot\",\"kind\":\"digest\",\"text\":\"回执\"}"
+        )
+        assertFalse(MausRepository.isAuthoritativeAssistantText(digest))
     }
 
     @Test

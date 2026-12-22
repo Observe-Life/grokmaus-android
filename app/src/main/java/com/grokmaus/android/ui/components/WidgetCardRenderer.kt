@@ -305,13 +305,11 @@ internal fun widgetFieldOptions(node: JsonObject): List<Pair<String, String>> =
 internal fun wSp(size: Number): TextUnit = (size.toDouble() * LocalChatFontScale.current.scale.toDouble()).sp
 
 /** widget 内外链一律 https 且像公网域名（对照 MyMaus safeLink 行为）。 */
+// N1：外链校验统一走 LinkPreview.kt 的 isSafeExternalHost（同一包，无需 import），
+// 规则与 previewEligible 的主机部分一致（https、无 userinfo、host 含点、非 IP 字面量）。
 internal fun widgetSafeLink(url: String?): String? {
-    if (url.isNullOrBlank() || url.length > 2048) return null
-    if (!url.lowercase(Locale.ROOT).startsWith("https://")) return null
-    val hostPart = url.removePrefix("https://").substringBefore('/').substringBefore(':')
-    if (!hostPart.contains('.') || hostPart.endsWith('.')) return null
-    if (hostPart.matches(Regex("^\\d{1,3}(\\.\\d{1,3}){3}$"))) return null
-    return url
+    if (url.isNullOrBlank()) return null
+    return if (isSafeExternalHost(url)) url else null
 }
 
 /** 渲染期间共享的状态与回调。 */
@@ -1249,7 +1247,8 @@ private fun WidgetChart(node: JsonObject) {
         .orEmpty()
     if (data.isEmpty() || series.isEmpty()) return
     val xKey = WidgetTree.str(WidgetTree.obj(node["xAxis"]) ?: JsonObject(emptyMap()), "dataKey")
-    val height = (WidgetTree.num(node, "height") ?: 180.0).dp
+    // N3：夹住服务端可给的高度，防止 height: 100000 申请超大 Canvas。
+    val height = ((WidgetTree.num(node, "height") ?: 180.0).coerceIn(80.0, 600.0)).dp
     val ink = MaterialTheme.colorScheme.onSurfaceVariant
     val grid = if (WidgetTree.bool(node, "showGrid") == false) null else MaterialTheme.colorScheme.outlineVariant
     val showYAxis = WidgetTree.bool(node, "showYAxis") == true

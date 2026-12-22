@@ -151,6 +151,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.grokmaus.android.data.AppUiState
 import com.grokmaus.android.data.ConnectionState
+import com.grokmaus.android.data.StreamingReply
 import com.grokmaus.android.data.MessageReaction
 import com.grokmaus.android.data.ModelOption
 import com.grokmaus.android.data.OptionCardData
@@ -190,7 +191,11 @@ import com.grokmaus.android.voice.MausVoiceManager
 import com.grokmaus.android.voice.SpeechDictationController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -286,6 +291,7 @@ fun ChatScreen(
     incomingSharedUris: List<Uri> = emptyList(),
     onConsumeIncomingShare: () -> Unit = {},
     uiState: AppUiState,
+    streamingReplies: StateFlow<Map<String, StreamingReply>> = MutableStateFlow(emptyMap()),
     voiceManager: MausVoiceManager,
     buildAttachmentUrl: (String) -> String?,
     getCachedImageBitmap: (String) -> Bitmap? = { null },
@@ -421,7 +427,15 @@ fun ChatScreen(
 
     val listState = rememberLazyListState()
     val liveSteps = uiState.liveStepsByThread[threadId].orEmpty()
-    val streamingReply = uiState.streamingByThread[threadId]
+    // S5：流式回复不再随 AppUiState 整份下发，单独订阅本 thread 的缓冲并按 60ms 尾沿节流
+    // （collectLatest+delay：新 delta 到来取消未完成的等待，始终应用最新值，只重组这一个气泡）。
+    var streamingReply by remember(threadId) { mutableStateOf<StreamingReply?>(null) }
+    LaunchedEffect(streamingReplies, threadId) {
+        streamingReplies.map { it[threadId] }.collectLatest { value ->
+            delay(60)
+            streamingReply = value
+        }
+    }
     val showScrollToBottom by remember {
         derivedStateOf {
             listState.firstVisibleItemIndex >= 2 ||
@@ -1826,20 +1840,25 @@ private fun MessageItemRow(
     val context = LocalContext.current
     val isUser = msg.role == "user"
 
-    if (msg.kind == "widget" || msg.widget != null) {
-        val openWidgetUrl: (String) -> Unit = { target ->
-            runCatching {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
-            }.onFailure {
-                Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show()
-            }
+    // N2：widget 卡与链接预览共用同一个打开外链的 lambda。
+    val openExternal: (String) -> Unit = { target ->
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+        }.onFailure {
+            Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    // S4：对照 MyMaus cards.dart:147-155，只在 kind == "widget" 且带 root 时走卡片分支；
+    // 其余情况（普通消息上残留 widget 字段的旧消息等）按普通消息渲染，避免吞掉正文。
+    val widgetPayload = if (msg.kind == "widget") msg.widget as? kotlinx.serialization.json.JsonObject else null
+    if (widgetPayload != null && widgetPayload.containsKey("root")) {
         WidgetCardMessage(
-            payload = msg.widget as? kotlinx.serialization.json.JsonObject ?: kotlinx.serialization.json.JsonObject(emptyMap()),
+            payload = widgetPayload,
             primaryText = primaryText,
             secondaryText = secondaryText,
             borderColor = borderColor,
-            onOpenUrl = openWidgetUrl,
+            onOpenUrl = openExternal,
             onPress = { ref, values, rev -> onWidgetAction(msg.id, ref, values, rev) }
         )
         return
@@ -2228,13 +2247,7 @@ private fun MessageItemRow(
                             url = previewUrl,
                             primaryText = primaryText,
                             secondaryText = secondaryText,
-                            onOpenUrl = { target ->
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
-                                }.onFailure {
-                                    Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show()
-                                }
-                            }
+                            onOpenUrl = openExternal
                         )
                     }
                 }

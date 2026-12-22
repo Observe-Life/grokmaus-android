@@ -227,6 +227,9 @@ class WidgetTreeTest {
         assertNull(widgetSafeLink("ftp://example.com/a.png"))
         assertNull(widgetSafeLink(null))
         assertNull(widgetSafeLink("https://" + "a".repeat(3000) + ".com/x"))
+        // N1：与 previewEligible 统一主机白名单后新增的拦截项
+        assertNull(widgetSafeLink("https://user@example.com/a.png"))
+        assertNull(widgetSafeLink("https://127.1/a.png"))
     }
 
     @Test

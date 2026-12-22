@@ -64,8 +64,6 @@ data class AppUiState(
     val routines: List<WireRoutine> = emptyList(),
     val routineRuns: List<WireRoutineRun> = emptyList(),
     val liveStepsByThread: Map<String, List<TimelineStep>> = emptyMap(),
-    // 流式回复缓冲：threadId -> 增量累计的 assistant 文本（权威 message 帧到达或回合结束时清空）
-    val streamingByThread: Map<String, StreamingReply> = emptyMap(),
     val isLoadingRoutines: Boolean = false,
     val hideToolLogs: Boolean = true,
     val keepAliveEnabled: Boolean = true,
@@ -116,6 +114,11 @@ class MausRepository(
         )
     )
     val state: StateFlow<AppUiState> = _state.asStateFlow()
+
+    // 流式回复缓冲独立成流（S5）：每个 delta 只更新这张小 Map，不再整份替换 AppUiState；
+    // ChatScreen 按 threadId 订阅并节流，避免整屏重组与整段 markdown 重解析。
+    private val _streamingByThread = MutableStateFlow<Map<String, StreamingReply>>(emptyMap())
+    val streamingByThread: StateFlow<Map<String, StreamingReply>> = _streamingByThread.asStateFlow()
 
     init {
         restoreInitialState()
@@ -282,6 +285,8 @@ class MausRepository(
                 lastSyncAt = System.currentTimeMillis()
             )
         }
+        // 连接级状态重置（S1）：流式缓冲一并清空，防止跨连接/断线残留。
+        _streamingByThread.value = emptyMap()
     }
 
     suspend fun pairWithInvite(invite: ParsedPairingInvite): Result<ServerConnection> {
@@ -338,6 +343,7 @@ class MausRepository(
                 pendingApprovals = emptyList()
             )
         }
+        _streamingByThread.value = emptyMap()
         refreshFromServer()
     }
 
@@ -365,6 +371,7 @@ class MausRepository(
                 pendingApprovals = emptyList()
             )
         }
+        _streamingByThread.value = emptyMap()
         scope.launch { refreshFromServer() }
     }
 
@@ -395,6 +402,7 @@ class MausRepository(
                         pendingApprovals = emptyList()
                     )
                 }
+                _streamingByThread.value = emptyMap()
             }
         } else {
             _state.update { it.copy(connections = remaining) }
@@ -922,11 +930,17 @@ class MausRepository(
 
     suspend fun interruptBot(botId: String, threadId: String): Result<Unit> {
         val conn = _state.value.activeConnection ?: return Result.failure(IllegalStateException("未连接"))
-        if (conn.isDemo) {
+        val result = if (conn.isDemo) {
             setBotBusyLocal(botId, false)
-            return Result.success(Unit)
+            Result.success(Unit)
+        } else {
+            api.interrupt(conn, botId, threadId)
         }
-        return api.interrupt(conn, botId, threadId)
+        if (result.isSuccess) {
+            // 打断成功（S1）：终止事件可能不再到达，兜底清流式缓冲。
+            _streamingByThread.update { clearStreamingReply(it, threadId) }
+        }
+        return result
     }
 
     suspend fun markBotRead(botId: String, threadId: String) {
@@ -1677,6 +1691,18 @@ class MausRepository(
                         current.copy(bots = newList)
                     }
                 }
+                // bot 帧会话不忙（S1）：对照 MyMaus workspace.dart:728，终止事件丢失时兜底清流式缓冲。
+                if (bot.busy == false) {
+                    val threads = buildSet {
+                        add(bot.effectiveThreadId())
+                        bot.tasks.orEmpty().forEach { t -> if (t.threadId.isNotBlank()) add(t.threadId) }
+                    }
+                    _streamingByThread.update { cur ->
+                        var next = cur
+                        for (t in threads) next = clearStreamingReply(next, t)
+                        next
+                    }
+                }
             }
             "group" -> {
                 val group = frame.group ?: return
@@ -1731,13 +1757,7 @@ class MausRepository(
                 upsertMessageFromServer(tId, msg)
                 // 流式对账：权威的全量 assistant 文本帧到达，替换（清掉）流式缓冲。
                 if (isAuthoritativeAssistantText(msg)) {
-                    _state.update { current ->
-                        if (current.streamingByThread.containsKey(tId)) {
-                            current.copy(streamingByThread = current.streamingByThread - tId)
-                        } else {
-                            current
-                        }
-                    }
+                    _streamingByThread.update { clearStreamingReply(it, tId) }
                 }
             }
             "runtime" -> {
@@ -1752,25 +1772,15 @@ class MausRepository(
                         val streamKind = (ev["streamKind"] as? JsonPrimitive)?.content
                         val delta = (ev["delta"] as? JsonPrimitive)?.content
                         val deltaMsgId = (ev["messageId"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
-                        _state.update { current ->
-                            val next = applyContentDelta(current.streamingByThread[tId], streamKind, delta, deltaMsgId)
-                            if (next != null) {
-                                current.copy(streamingByThread = current.streamingByThread + (tId to next))
-                            } else {
-                                current
-                            }
+                        _streamingByThread.update { current ->
+                            val next = applyContentDelta(current[tId], streamKind, delta, deltaMsgId)
+                            if (next != null) current + (tId to next) else current
                         }
                         return
                     }
                     "turn.completed", "turn.failed", "turn.aborted" -> {
                         // 回合终止：权威 message 帧已（或将）对账，清掉流式缓冲。
-                        _state.update { current ->
-                            if (current.streamingByThread.containsKey(tId)) {
-                                current.copy(streamingByThread = current.streamingByThread - tId)
-                            } else {
-                                current
-                            }
-                        }
+                        _streamingByThread.update { clearStreamingReply(it, tId) }
                     }
                 }
                 _state.update { current ->
@@ -2085,7 +2095,14 @@ class MausRepository(
             (this[key] as? JsonPrimitive)?.content
                 ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
 
-        /** 流式增量累积（纯函数，供单元测试）：只收 assistant_text，空增量忽略，messageId 沿用首个。 */
+        /** 流式缓冲清理（纯函数，供单元测试；S1）：重置点、打断成功、bot 帧不忙、权威帧、回合终止共用。 */
+        fun clearStreamingReply(
+            streaming: Map<String, StreamingReply>,
+            threadId: String?
+        ): Map<String, StreamingReply> =
+            if (threadId.isNullOrBlank()) streaming else streaming - threadId
+
+        /** 流式增量累积（纯函数，供单元测试）：只收 assistant_text，空增量忽略；messageId 变化时新开缓冲（S3）。 */
         fun applyContentDelta(
             current: StreamingReply?,
             streamKind: String?,
@@ -2094,15 +2111,23 @@ class MausRepository(
         ): StreamingReply? {
             if (streamKind != "assistant_text") return null
             if (delta.isNullOrEmpty()) return null
+            // S3：messageId 变了说明这是另一条回答的增量，不能接在旧缓冲后面，新开缓冲。
+            val startNewBuffer = deltaMessageId != null &&
+                current?.messageId != null &&
+                deltaMessageId != current.messageId
             return StreamingReply(
                 messageId = deltaMessageId ?: current?.messageId,
-                text = current?.text.orEmpty() + delta
+                text = if (startNewBuffer) delta else current?.text.orEmpty() + delta
             )
         }
 
-        /** 流式对账（纯函数，供单元测试）：权威的全量 assistant 文本帧到达时清掉流式缓冲。 */
+        /**
+         * 流式对账（纯函数，供单元测试；S2）：对照 MyMaus workspace.dart:748，role 必须是 bot；
+         * kind 缺省按 text 处理（WireMessage.kind 非空默认 "text"，且 MausJson explicitNulls=false
+         * 会把 JSON 里的 kind:null 解码成默认值，因此这里只需判 kind == "text"）。
+         */
         fun isAuthoritativeAssistantText(msg: WireMessage): Boolean =
-            !msg.role.equals("user", true) &&
+            msg.role == "bot" &&
                 msg.kind == "text" &&
                 !msg.text.isNullOrBlank() &&
                 !msg.localPending

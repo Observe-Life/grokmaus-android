@@ -2,6 +2,7 @@ package com.grokmaus.android
 
 import com.grokmaus.android.ui.components.firstPreviewableLink
 import com.grokmaus.android.ui.components.isPublicPreviewAddress
+import com.grokmaus.android.ui.components.isSafeExternalHost
 import com.grokmaus.android.ui.components.previewEligible
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
@@ -75,6 +76,18 @@ class LinkPreviewSsrfTest {
         assertTrue(previewEligible("https://example.com:443/a"))
         assertFalse(previewEligible("https://example.com:8443/a"))
         assertFalse(previewEligible("https://example.com:8080/a"))
+    }
+
+    @Test
+    fun safeExternalHost_blocksUserinfoAndShortIp() {
+        // N1：widget 链接与预览共用同一套主机白名单。
+        assertTrue(isSafeExternalHost("https://example.com/a"))
+        assertTrue(isSafeExternalHost("https://example.com:8443/a")) // 主机层不限端口（端口策略归调用方）
+        assertFalse(isSafeExternalHost("https://user@example.com/a"))   // userinfo
+        assertFalse(isSafeExternalHost("https://127.1/x"))              // 短写 IP
+        assertFalse(isSafeExternalHost("https://10.0.0.1/x"))           // 点分 IPv4
+        assertFalse(isSafeExternalHost("https://localhost/x"))          // 无点主机
+        assertFalse(isSafeExternalHost("http://example.com/x"))         // 非 https
     }
 
     @Test
