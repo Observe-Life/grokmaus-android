@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import com.grokmaus.android.ui.theme.MausDimens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.net.Proxy
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -117,7 +118,8 @@ internal fun previewEligible(url: String, image: Boolean = false): Boolean {
     } else {
         return false
     }
-    if (image && (pathAndQuery.contains('?') || pathAndQuery.contains('#'))) return true
+    // 对照 MyMaus _previewUri：显式端口必须 443（不带端口视为默认 443）。
+    if (authority.contains(':') && authority.substringAfter(':') != "443") return false
     return true
 }
 
@@ -125,9 +127,15 @@ internal object LinkPreviewFetcher {
 
     data class Result(val title: String, val imageBytes: ByteArray?)
 
-    private val previewCache = object : LruCache<String, LinkPreviewData>(24) {}
+    // 按字节计容量（≤8MB）：卡片只显示 ~138dp 高，全尺寸 Bitmap 缓 24 条会常驻 GB 级内存。
+    private val previewCache = object : LruCache<String, LinkPreviewData>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: LinkPreviewData): Int =
+            value.image?.byteCount ?: 1024
+    }
 
     private val client: OkHttpClient = OkHttpClient.Builder()
+        // 固定直连：系统代理会让代理代为解析目标主机，本地 Dns 白名单失效（SSRF 兜底被绕过）。
+        .proxy(Proxy.NO_PROXY)
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(7, TimeUnit.SECONDS)
         .callTimeout(7, TimeUnit.SECONDS)
@@ -147,13 +155,27 @@ internal object LinkPreviewFetcher {
         val data = runCatching { fetchInternal(url) }.getOrNull()
         if (data != null) {
             val bitmap = data.imageBytes?.let { bytes ->
-                runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+                runCatching { decodeScaled(bytes) }.getOrNull()
             }
             val value = LinkPreviewData(title = data.title, image = bitmap)
             previewCache.put(url, value)
             return@withContext value
         }
         null
+    }
+
+    /**
+     * 按显示尺寸降采样解码：目标 ≈600×300px（卡片 138dp 高的 ~2 倍余量）。
+     * 6000×4000 的原图全尺寸解码约 96MB/张，inSampleSize 后降到 1MB 级；解码失败返回 null。
+     */
+    private fun decodeScaled(bytes: ByteArray): android.graphics.Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= 600 && bounds.outHeight / (sample * 2) >= 300) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
     }
 
     private fun fetchInternal(url: String): PageResult? {
@@ -320,7 +342,9 @@ internal fun firstPreviewableLink(markdown: String): String? {
         if (previewEligible(url, image = false)) return url
     }
     Regex("https://[^\\s)\\]<>\"']+", RegexOption.IGNORE_CASE).findAll(withoutCode).forEach { match ->
-        val url = match.value.trimEnd('.', ',', ';', '!', '?')
+        // 裸链接统一裁掉尾部标点：中文回答里链接后紧跟句号/括号极常见（含全角）。
+        val trailingPunct = Regex("[。、，；：！？）」』】》＞”’.,;:!?\\)\\]}>+'\\\"]+$")
+        val url = match.value.replace(trailingPunct, "")
         if (previewEligible(url, image = false)) return url
     }
     return null
@@ -369,7 +393,7 @@ fun LinkPreviewCard(
                     Text(
                         text = data!!.title,
                         color = primaryText,
-                        fontSize = 13.5.sp,
+                        fontSize = wSp(13.5),
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
@@ -378,7 +402,7 @@ fun LinkPreviewCard(
                 Text(
                     text = domain,
                     color = secondaryText,
-                    fontSize = 12.sp,
+                    fontSize = wSp(12),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

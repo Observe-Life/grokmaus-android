@@ -34,6 +34,10 @@ object MausDimens {
     // 回答区加宽：气泡宽度封顶（原 320dp → 600dp，比例上限 78% → 85%）
     val ChatBubbleMaxWidthCap = 600.dp
 
+    // 气泡宽度公式（ChatScreen 与 ChatWidthTest 共用一份实现，防止测试自证）
+    fun chatBubbleMaxWidth(screenWidthDp: Dp): Dp =
+        (screenWidthDp * 0.85f).coerceAtMost(ChatBubbleMaxWidthCap)
+
     // 聊天列表非对称留白：左 4.4% / 右 10.6% 屏宽（360dp 屏 ≈ 16dp / 38dp）
     fun chatListPaddingStart(screenWidthDp: Dp): Dp = (screenWidthDp * 0.044f).coerceAtLeast(16.dp)
     fun chatListPaddingEnd(screenWidthDp: Dp): Dp = (screenWidthDp * 0.106f).coerceAtLeast(38.dp)

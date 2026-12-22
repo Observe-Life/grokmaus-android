@@ -12,7 +12,7 @@ import org.junit.Test
 /** 流式输出（content.delta 增量累积 → 全量对账）纯函数回归。 */
 class StreamingReplyTest {
 
-    private fun botText(text: String, pending: Boolean = false, kind: String = "text") = WireMessage(
+    private fun botText(text: String?, pending: Boolean = false, kind: String = "text") = WireMessage(
         id = "m_1",
         role = "bot",
         kind = kind,

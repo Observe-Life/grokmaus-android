@@ -2240,8 +2240,17 @@ class MausRepository(
                             kotlin.math.abs((incoming.at ?: 0L) - (old.at ?: 0L)) <= 15_000L
                         )
             }
-            val normalizedIncoming = incoming.copy(localPending = false, localFailed = false)
+            var normalizedIncoming = incoming.copy(localPending = false, localFailed = false)
             return if (matchIdx >= 0) {
+                val old = existing[matchIdx]
+                // 对照 MyMaus workspace.dart 的 {...old, ...row} 合并：patch 帧可能不带 widget/card，
+                // 直接整条替换会把富媒体卡片从聊天里冲掉——新值缺失时保留旧值。
+                if (normalizedIncoming.widget == null && old.widget != null) {
+                    normalizedIncoming = normalizedIncoming.copy(widget = old.widget)
+                }
+                if (normalizedIncoming.card == null && old.card != null) {
+                    normalizedIncoming = normalizedIncoming.copy(card = old.card)
+                }
                 existing.toMutableList().apply { set(matchIdx, normalizedIncoming) }
             } else {
                 (existing + normalizedIncoming).sortedBy { it.at ?: 0L }

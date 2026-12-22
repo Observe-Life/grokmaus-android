@@ -358,21 +358,15 @@ class MausApiClient {
         isGroup: Boolean = false
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val payload = buildJsonObject {
-                put("threadId", threadId)
-                put("sendId", UUID.randomUUID().toString())
-                put("widgetAction", buildJsonObject {
-                    put("messageId", messageId)
-                    put("ref", ref)
-                    if (values != null && values.isNotEmpty()) put("values", values)
-                    put("rev", rev)
-                })
-            }.toString()
-            val path = if (isGroup) {
-                "/api/groups/${encodeSegment(botId)}/messages"
-            } else {
-                "/api/bots/${encodeSegment(botId)}/messages"
-            }
+            val payload = buildWidgetActionPayload(
+                threadId = threadId,
+                sendId = UUID.randomUUID().toString(),
+                messageId = messageId,
+                ref = ref,
+                values = values,
+                rev = rev
+            )
+            val path = widgetMessagesPath(botId, isGroup)
             val req = authedBuilder(conn, path)
                 .post(payload.toRequestBody(jsonMedia))
                 .build()
@@ -951,9 +945,6 @@ class MausApiClient {
         }.getOrNull()
     }
 
-    private fun encodeSegment(segment: String): String =
-        URLEncoder.encode(segment, StandardCharsets.UTF_8.name()).replace("+", "%20")
-
     companion object {
         private const val TAG = "MausApiClient"
 
@@ -1294,3 +1285,36 @@ class MausApiClient {
         }
     }
 }
+
+
+/** widgetAction 请求体（纯函数，单测断言形状用）：sendId 由调用方生成，values 为空时省略字段。 */
+internal fun buildWidgetActionPayload(
+    threadId: String,
+    sendId: String,
+    messageId: String,
+    ref: String,
+    values: JsonObject?,
+    rev: Int
+): String = buildJsonObject {
+    put("threadId", threadId)
+    put("sendId", sendId)
+    put("widgetAction", buildJsonObject {
+        put("messageId", messageId)
+        put("ref", ref)
+        if (values != null && values.isNotEmpty()) put("values", values)
+        put("rev", rev)
+    })
+}.toString()
+
+/** widget 回传的 POST 路径（纯函数，单测用）。 */
+internal fun widgetMessagesPath(botId: String, isGroup: Boolean): String =
+    if (isGroup) {
+        "/api/groups/${encodeSegment(botId)}/messages"
+    } else {
+        "/api/bots/${encodeSegment(botId)}/messages"
+    }
+
+
+/** URL 段编码（顶层 internal：widgetMessagesPath 与类内方法共用）。 */
+internal fun encodeSegment(segment: String): String =
+    URLEncoder.encode(segment, StandardCharsets.UTF_8.name()).replace("+", "%20")

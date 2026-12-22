@@ -164,15 +164,19 @@ import com.grokmaus.android.ui.components.AnchoredDropPopup
 import com.grokmaus.android.ui.components.AnchoredMessageReactionMenu
 import com.grokmaus.android.ui.components.BotMascotAvatar
 import com.grokmaus.android.ui.components.ChatFeedItem
+import com.grokmaus.android.ui.components.ChatImageGallery
 import com.grokmaus.android.ui.components.ExecutionTimelineCard
 import com.grokmaus.android.ui.components.FloatingMenuAction
+import com.grokmaus.android.ui.components.LinkPreviewCard
 import com.grokmaus.android.ui.components.LocalMausHapticsEnabled
 import com.grokmaus.android.ui.components.MausPrimaryButton
+import com.grokmaus.android.ui.components.WidgetCardMessage
 import com.grokmaus.android.ui.components.SimpleMarkdownText
 import com.grokmaus.android.ui.components.buildChatFeedItems
 import com.grokmaus.android.ui.components.buildLiveTimelineItem
 import com.grokmaus.android.ui.components.extractDigestToolSummary
 import com.grokmaus.android.ui.components.extractTranscriptAttachments
+import com.grokmaus.android.ui.components.firstPreviewableLink
 import com.grokmaus.android.ui.components.fingerLongPressClickable
 import com.grokmaus.android.ui.components.performMausHaptic
 import com.grokmaus.android.ui.components.pressScaleClickable
@@ -323,7 +327,7 @@ fun ChatScreen(
 
     val screenWidthDp = LocalConfiguration.current.screenWidthDp.dp
     // 回答区加宽：85% 屏宽、封顶 600dp（原 78% / 320dp）
-    val maxBubbleWidth = (screenWidthDp * 0.85f).coerceAtMost(MausDimens.ChatBubbleMaxWidthCap)
+    val maxBubbleWidth = MausDimens.chatBubbleMaxWidth(screenWidthDp)
 
     val feedItems = remember(rawMessages, uiState.hideToolLogs) {
         buildChatFeedItems(rawMessages, uiState.hideToolLogs)
@@ -1975,6 +1979,7 @@ private fun MessageItemRow(
             if (imageAttachments.size >= 2) {
                 ChatImageGallery(
                     items = imageAttachments,
+                    tileWidth = minOf(maxBubbleWidth, 244.dp),
                     counterColor = secondaryText,
                     dotActiveColor = MaterialTheme.colorScheme.primary,
                     dotInactiveColor = borderColor,
@@ -1994,10 +1999,6 @@ private fun MessageItemRow(
                             onOpenPreview = { onPreviewImage(att.path.orEmpty(), att.name, msg.id) },
                             onLongPress = onOpenMessageMenu
                         )
-                    },
-                    onOpen = { index ->
-                        val target = imageAttachments.getOrNull(index)
-                        if (target != null) onPreviewImage(target.path.orEmpty(), target.name, msg.id)
                     }
                 )
             }

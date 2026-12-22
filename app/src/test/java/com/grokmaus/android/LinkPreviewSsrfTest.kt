@@ -71,6 +71,10 @@ class LinkPreviewSsrfTest {
         assertFalse(previewEligible("https://user@example.com/a"))
         assertFalse(previewEligible("https://" + "a".repeat(2100) + ".com/x"))
         assertFalse(previewEligible("https://example./a")) // host 以点结尾
+        // M5：显式端口必须 443（对照 MyMaus uri.port == 443）
+        assertTrue(previewEligible("https://example.com:443/a"))
+        assertFalse(previewEligible("https://example.com:8443/a"))
+        assertFalse(previewEligible("https://example.com:8080/a"))
     }
 
     @Test
@@ -82,6 +86,15 @@ class LinkPreviewSsrfTest {
         assertEquals(
             "https://example.com/plain",
             firstPreviewableLink("链接：https://example.com/plain。")
+        )
+        // B5：全角括号/中文标点紧贴链接也要裁干净
+        assertEquals(
+            "https://example.com/p",
+            firstPreviewableLink("看（https://example.com/p）。")
+        )
+        assertEquals(
+            "https://example.com/x",
+            firstPreviewableLink("参考：https://example.com/x），如下。")
         )
         assertNull(firstPreviewableLink("```\nhttps://example.com/in-code\n```"))
         assertNull(firstPreviewableLink("![图](https://example.com/pic.jpg)"))

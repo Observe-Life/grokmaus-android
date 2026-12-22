@@ -3,8 +3,11 @@ package com.grokmaus.android
 import com.grokmaus.android.ui.components.WidgetTree
 import com.grokmaus.android.ui.components.widgetFieldNodes
 import com.grokmaus.android.ui.components.widgetFieldOptions
+import com.grokmaus.android.ui.components.collectPressValues
 import com.grokmaus.android.ui.components.widgetSafeLink
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -27,6 +30,7 @@ class WidgetTreeTest {
                     is String -> put(k, v)
                     is Boolean -> put(k, v)
                     is Number -> put(k, v)
+                    is JsonElement -> put(k, v)
                 }
             }
             if (children.isNotEmpty()) put("children", JsonArray(children))
@@ -147,12 +151,71 @@ class WidgetTreeTest {
     }
 
     @Test
-    fun fieldNodes_deduplicatesByNameAcrossScopeAndRoot() {
+    fun fieldNodes_onlyCollectsInsideScope() {
+        // 对照 MyMaus _press：Form 外的 root 字段不随 Form 提交（避免误伤其它 Form / required 拦截）。
         val form = node("Form", children = listOf(node("Input", "name" to "topic", "label" to "主题")))
         val rootField = node("Input", "name" to "global_note", "label" to "备注")
         val root = node("Col", children = listOf(form, rootField))
-        val fields = widgetFieldNodes(form, root)
-        assertEquals(listOf("topic", "global_note"), fields.map { WidgetTree.str(it, "name") })
+        assertEquals(listOf("topic"), widgetFieldNodes(form, root).map { WidgetTree.str(it, "name") })
+        // scope === root 时自然覆盖全部字段
+        assertEquals(listOf("topic", "global_note"), widgetFieldNodes(root, root).map { WidgetTree.str(it, "name") })
+    }
+
+    @Test
+    fun collectPressValues_editsOverrideInitialAndBooleansStayBooleans() {
+        val fields = listOf(
+            node("Input", "name" to "topic", "label" to "主题"),
+            node("Checkbox", "name" to "agree", "label" to "同意"),
+            node("Select", "name" to "city", "label" to "城市")
+        )
+        val result = collectPressValues(
+            fields = fields,
+            edits = mapOf("topic" to "新话题"),
+            initial = mapOf("city" to "sh"),
+            requireFilled = false
+        )
+        assertNull(result.missing)
+        val values = result.values!!
+        assertEquals("新话题", (values["topic"] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertEquals(false, (values["agree"] as kotlinx.serialization.json.JsonPrimitive).boolean) // Checkbox 默认 false
+        assertEquals("sh", (values["city"] as kotlinx.serialization.json.JsonPrimitive).content)
+    }
+
+    @Test
+    fun collectPressValues_requiredEmptyBlocksAndReportsLabel() {
+        val fields = listOf(
+            node("Input", "name" to "a", "label" to "甲", "required" to true),
+            node("Input", "name" to "b", "label" to "乙", "required" to true)
+        )
+        val result = collectPressValues(
+            fields = fields,
+            edits = emptyMap(),
+            initial = emptyMap(),
+            requireFilled = true // tone 按压
+        )
+        assertNull(result.values)
+        assertEquals("甲", result.missing)
+        // 勾选 required Checkbox 后不再拦截
+        val ok = collectPressValues(
+            fields = listOf(node("Checkbox", "name" to "agree", "label" to "同意", "required" to true)),
+            edits = mapOf("agree" to true),
+            initial = emptyMap(),
+            requireFilled = true
+        )
+        assertNull(ok.missing)
+    }
+
+    @Test
+    fun collectPressValues_notRequiredSkipsValidation() {
+        val fields = listOf(node("Input", "name" to "a", "label" to "甲", "required" to true))
+        val result = collectPressValues(
+            fields = fields,
+            edits = emptyMap(),
+            initial = emptyMap(),
+            requireFilled = false // 非 tone 按压（无 required 校验）
+        )
+        assertNull(result.missing)
+        assertNotNull(result.values)
     }
 
     @Test

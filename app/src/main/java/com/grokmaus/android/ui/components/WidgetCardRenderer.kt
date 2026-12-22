@@ -44,8 +44,6 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
@@ -64,7 +62,6 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextButtonDefaults
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
@@ -77,13 +74,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -91,6 +91,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.grokmaus.android.ui.theme.MausColors
@@ -257,15 +258,38 @@ internal fun widgetFieldNodes(scope: JsonObject, root: JsonObject): List<JsonObj
             byName.putIfAbsent(name, node)
         }
     }
-    if (scope !== root) {
-        WidgetTree.walk(root) { node, _ ->
-            val name = WidgetTree.str(node, "name") ?: return@walk
-            if (WidgetTree.typeOf(node) in WIDGET_FIELD_TYPES || WidgetTree.typeOf(node) == "ListView") {
-                byName.putIfAbsent(name, node)
-            }
-        }
-    }
+    // 对照 MyMaus _press：只收 scope 范围内的字段，不补扫 root（scope === root 时自然覆盖全部）。
     return byName.values.toList()
+}
+
+/** collectPressValues 的产物：values 为null 表示被 required 拦截，missing 是缺失字段 label。 */
+internal class PressValues(val values: JsonObject?, val missing: String?)
+
+/**
+ * 按压取值收集（纯函数，widget_card.dart:300-345 的 Kotlin 版）：
+ * 取值顺序 edits → initial → 字段默认值（Checkbox=false，其余空串）；
+ * requireFilled（tone 按压）时 required 字段为空/未勾选即拦截，返回缺失字段 label。
+ */
+internal fun collectPressValues(
+    fields: List<JsonObject>,
+    edits: Map<String, Any>,
+    initial: Map<String, Any>,
+    requireFilled: Boolean
+): PressValues {
+    val collected = mutableMapOf<String, JsonElement>()
+    for (field in fields) {
+        val name = WidgetTree.str(field, "name") ?: continue
+        val raw: Any = edits[name]
+            ?: initial[name]
+            ?: if (WidgetTree.typeOf(field) == "Checkbox") false else ""
+        if (requireFilled && WidgetTree.bool(field, "required") == true &&
+            (raw == "" || raw == false)
+        ) {
+            return PressValues(null, WidgetTree.str(field, "label") ?: name)
+        }
+        collected[name] = if (raw is Boolean) JsonPrimitive(raw) else JsonPrimitive(raw.toString())
+    }
+    return PressValues(JsonObject(collected), null)
 }
 
 internal fun widgetFieldOptions(node: JsonObject): List<Pair<String, String>> =
@@ -275,6 +299,10 @@ internal fun widgetFieldOptions(node: JsonObject): List<Pair<String, String>> =
             (WidgetTree.str(it, "label") ?: value) to value
         }
     }.orEmpty()
+
+/** 新组件字号统一乘 LocalChatFontScale：设置特大字号时卡片文字跟着放大（方案交互纪律 3）。 */
+@Composable
+internal fun wSp(size: Number): TextUnit = (size.toDouble() * LocalChatFontScale.current.scale.toDouble()).sp
 
 /** widget 内外链一律 https 且像公网域名（对照 MyMaus safeLink 行为）。 */
 internal fun widgetSafeLink(url: String?): String? {
@@ -343,7 +371,7 @@ fun WidgetCardMessage(
                 .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
             WidgetTree.str(root, "title")?.let {
-                Text(it, color = primaryText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(it, color = primaryText, fontSize = wSp(15), fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(modifier = Modifier.height(6.dp))
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -354,7 +382,7 @@ fun WidgetCardMessage(
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(label, color = secondaryText, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(label, color = secondaryText, fontSize = wSp(13.5), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         return
@@ -377,7 +405,9 @@ fun WidgetCardMessage(
                 when (actionType) {
                     "open_url" -> {
                         val url = WidgetTree.str(WidgetTree.obj(press.action["payload"]) ?: JsonObject(emptyMap()), "url")
-                        if (url != null) onOpenUrl(url)
+                        // 与 MyMaus _press 一致：open_url 先过 safeLink，非 https/裸 IP/自定义 scheme 一律拒。
+                        val safe = widgetSafeLink(url)
+                        if (safe != null) onOpenUrl(safe) else notice("链接不可用或非 https")
                     }
                     else -> notice("该动作需要在电脑端打开")
                 }
@@ -389,27 +419,17 @@ fun WidgetCardMessage(
             if (press.tone != "cancel") {
                 val scopeNode = WidgetTree.scopeFor(root, ref)
                 val fields = widgetFieldNodes(scopeNode, root)
-                val initial = WidgetTree.initialValues(root)
-                val collected = mutableMapOf<String, JsonElement>()
-                var missing: String? = null
-                for (field in fields) {
-                    val name = WidgetTree.str(field, "name") ?: continue
-                    val raw: Any = edits[name]
-                        ?: initial[name]
-                        ?: if (WidgetTree.typeOf(field) == "Checkbox") false else ""
-                    if (press.tone != null && WidgetTree.bool(field, "required") == true &&
-                        (raw == "" || raw == false)
-                    ) {
-                        missing = WidgetTree.str(field, "label") ?: name
-                        break
-                    }
-                    collected[name] = if (raw is Boolean) JsonPrimitive(raw) else JsonPrimitive(raw.toString())
-                }
-                if (missing != null) {
-                    notice("请先填写「$missing」")
+                val result = collectPressValues(
+                    fields = fields,
+                    edits = edits,
+                    initial = WidgetTree.initialValues(scopeNode),
+                    requireFilled = press.tone != null
+                )
+                if (result.missing != null) {
+                    notice("请先填写「${result.missing}」")
                     return@WidgetRenderContext
                 }
-                valuesJson = JsonObject(collected)
+                valuesJson = result.values
             }
             val revNow = rev
             val values = valuesJson
@@ -435,10 +455,10 @@ fun WidgetCardMessage(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         WidgetTree.str(root, "title")?.let {
-            Text(it, color = primaryText, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(it, color = primaryText, fontSize = wSp(15.5), fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         WidgetTree.str(root, "caption")?.let {
-            Text(it, color = secondaryText, fontSize = 13.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
+            Text(it, color = secondaryText, fontSize = wSp(13), maxLines = 4, overflow = TextOverflow.Ellipsis)
         }
 
         if (WidgetTree.typeOf(root) == "ListView") {
@@ -458,31 +478,30 @@ fun WidgetCardMessage(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (cancel != null) {
-                    OutlinedButton(
-                        onClick = { ctx.onPressRef(cancel.ref) },
+                    WidgetPillButton(
+                        label = cancel.label,
+                        ref = cancel.ref,
+                        pressedRef = ctx.pressedRef,
                         enabled = ctx.live,
-                        shape = RoundedCornerShape(MausDimens.RadiusPill)
-                    ) { WidgetButtonContent(cancel.ref, cancel.label, ctx.pressedRef) }
+                        look = "outline",
+                        modifier = Modifier,
+                        onClick = { ctx.onPressRef(cancel.ref) }
+                    )
                     Spacer(modifier = Modifier.width(8.dp))
                 }
                 if (confirm != null) {
-                    Button(
-                        onClick = { ctx.onPressRef(confirm.ref) },
+                    WidgetPillButton(
+                        label = confirm.label,
+                        ref = confirm.ref,
+                        pressedRef = ctx.pressedRef,
                         enabled = ctx.live,
-                        shape = RoundedCornerShape(MausDimens.RadiusPill)
-                    ) { WidgetButtonContent(confirm.ref, confirm.label, ctx.pressedRef) }
+                        look = "primary",
+                        modifier = Modifier,
+                        onClick = { ctx.onPressRef(confirm.ref) }
+                    )
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun WidgetButtonContent(ref: String, label: String, pressedRef: String?) {
-    if (pressedRef == ref) {
-        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
-    } else {
-        Text(label, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -517,7 +536,7 @@ private fun WidgetNodeView(node: JsonObject, ctx: WidgetRenderContext) {
         "Badge" -> WidgetBadge(node)
         "Progress" -> Column {
             WidgetTree.str(node, "label")?.let {
-                Text(it, color = MaterialTheme.colorScheme.onBackground, fontSize = 13.sp)
+                Text(it, color = MaterialTheme.colorScheme.onBackground, fontSize = wSp(13))
                 Spacer(modifier = Modifier.height(4.dp))
             }
             LinearProgressIndicator(
@@ -568,6 +587,7 @@ private fun WidgetBoxed(node: JsonObject, content: @Composable () -> Unit) {
     ) { content() }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WidgetRow(node: JsonObject, ctx: WidgetRenderContext) {
     val kids = WidgetTree.children(node)
@@ -647,13 +667,13 @@ private fun WidgetText(node: JsonObject) {
     val type = WidgetTree.typeOf(node)
     val size = WidgetTree.str(node, "size")
     val base = when (type) {
-        "Title" -> Triple(16.sp, FontWeight.SemiBold, MaterialTheme.colorScheme.onBackground)
-        "Caption" -> Triple(12.5.sp, FontWeight.Normal, MaterialTheme.colorScheme.onSurfaceVariant)
-        "Label" -> Triple(13.5.sp, FontWeight.Medium, MaterialTheme.colorScheme.onBackground)
+        "Title" -> Triple(wSp(16), FontWeight.SemiBold, MaterialTheme.colorScheme.onBackground)
+        "Caption" -> Triple(wSp(12.5), FontWeight.Normal, MaterialTheme.colorScheme.onSurfaceVariant)
+        "Label" -> Triple(wSp(13.5), FontWeight.Medium, MaterialTheme.colorScheme.onBackground)
         else -> when (size) {
-            "xs", "sm" -> Triple(13.sp, FontWeight.Normal, MaterialTheme.colorScheme.onBackground)
-            "lg", "xl" -> Triple(15.5.sp, FontWeight.Normal, MaterialTheme.colorScheme.onBackground)
-            else -> Triple(14.5.sp, FontWeight.Normal, MaterialTheme.colorScheme.onBackground)
+            "xs", "sm" -> Triple(wSp(13), FontWeight.Normal, MaterialTheme.colorScheme.onBackground)
+            "lg", "xl" -> Triple(wSp(15.5), FontWeight.Normal, MaterialTheme.colorScheme.onBackground)
+            else -> Triple(wSp(14.5), FontWeight.Normal, MaterialTheme.colorScheme.onBackground)
         }
     }
     val weight = when (WidgetTree.str(node, "weight")) {
@@ -704,7 +724,7 @@ private fun WidgetBadge(node: JsonObject) {
         Text(
             text = WidgetTree.str(node, "label").orEmpty(),
             color = if (solid) Color.White else tone,
-            fontSize = 12.sp,
+            fontSize = wSp(12),
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -774,7 +794,7 @@ private fun LabelledField(node: JsonObject, content: @Composable () -> Unit) {
         Text(
             text = if (WidgetTree.bool(node, "required") == true) "$label *" else label,
             color = MaterialTheme.colorScheme.onBackground,
-            fontSize = 13.sp,
+            fontSize = wSp(13),
             fontWeight = FontWeight.Medium
         )
         Spacer(modifier = Modifier.height(4.dp))
@@ -804,7 +824,7 @@ private fun WidgetSelect(node: JsonObject, ctx: WidgetRenderContext) {
                 Text(
                     text = currentLabel ?: WidgetTree.str(node, "placeholder") ?: "请选择",
                     color = if (currentLabel == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                    fontSize = 14.sp,
+                    fontSize = wSp(14),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
@@ -813,7 +833,7 @@ private fun WidgetSelect(node: JsonObject, ctx: WidgetRenderContext) {
             DropdownMenu(expanded = expanded && editable, onDismissRequest = { expanded = false }) {
                 options.forEach { (label, value) ->
                     DropdownMenuItem(
-                        text = { Text(label, fontSize = 14.sp) },
+                        text = { Text(label, fontSize = wSp(14)) },
                         onClick = {
                             expanded = false
                             ctx.onEdit(name, value)
@@ -839,7 +859,7 @@ private fun WidgetRadioGroup(node: JsonObject, ctx: WidgetRenderContext) {
                         modifier = Modifier.clickable(enabled = editable) { ctx.onEdit(name, value) }
                     ) {
                         RadioButton(selected = current == value, enabled = editable, onClick = { ctx.onEdit(name, value) })
-                        Text(label, color = MaterialTheme.colorScheme.onBackground, fontSize = 14.sp)
+                        Text(label, color = MaterialTheme.colorScheme.onBackground, fontSize = wSp(14))
                     }
                 }
             }
@@ -853,7 +873,7 @@ private fun WidgetRadioGroup(node: JsonObject, ctx: WidgetRenderContext) {
                             .clickable(enabled = editable) { ctx.onEdit(name, value) }
                     ) {
                         RadioButton(selected = current == value, enabled = editable, onClick = { ctx.onEdit(name, value) })
-                        Text(label, color = MaterialTheme.colorScheme.onBackground, fontSize = 14.sp)
+                        Text(label, color = MaterialTheme.colorScheme.onBackground, fontSize = wSp(14))
                     }
                 }
             }
@@ -876,7 +896,7 @@ private fun WidgetCheckbox(node: JsonObject, ctx: WidgetRenderContext) {
         Text(
             text = WidgetTree.str(node, "label") ?: name,
             color = MaterialTheme.colorScheme.onBackground,
-            fontSize = 14.sp
+            fontSize = wSp(14)
         )
     }
 }
@@ -901,7 +921,7 @@ private fun WidgetInput(node: JsonObject, ctx: WidgetRenderContext) {
             enabled = editable,
             placeholder = {
                 WidgetTree.str(node, "placeholder")?.let {
-                    Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+                    Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = wSp(14))
                 }
             },
             singleLine = !area,
@@ -917,7 +937,7 @@ private fun WidgetInput(node: JsonObject, ctx: WidgetRenderContext) {
                 cursorColor = MaterialTheme.colorScheme.primary
             ),
             textStyle = TextStyle(
-                fontSize = 14.sp,
+                fontSize = wSp(14),
                 color = MaterialTheme.colorScheme.onBackground
             ),
             modifier = Modifier.fillMaxWidth()
@@ -943,7 +963,7 @@ private fun WidgetDatePicker(node: JsonObject, ctx: WidgetRenderContext) {
             Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = value.ifBlank { WidgetTree.str(node, "placeholder") ?: "选择日期" },
-                fontSize = 14.sp,
+                fontSize = wSp(14),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -974,10 +994,10 @@ private fun WidgetDatePicker(node: JsonObject, ctx: WidgetRenderContext) {
                         )
                     }
                     showDialog = false
-                }) { Text("确定", fontSize = 14.sp) }
+                }) { Text("确定", fontSize = wSp(14)) }
             },
             dismissButton = {
-                TextButton(onClick = { showDialog = false }) { Text("取消", fontSize = 14.sp) }
+                TextButton(onClick = { showDialog = false }) { Text("取消", fontSize = wSp(14)) }
             }
         ) {
             DatePicker(state = state)
@@ -1003,7 +1023,7 @@ private fun WidgetTimePicker(node: JsonObject, ctx: WidgetRenderContext) {
             Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = value.ifBlank { WidgetTree.str(node, "placeholder") ?: "选择时间" },
-                fontSize = 14.sp,
+                fontSize = wSp(14),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1021,10 +1041,10 @@ private fun WidgetTimePicker(node: JsonObject, ctx: WidgetRenderContext) {
                 TextButton(onClick = {
                     ctx.onEdit(name, "%02d:%02d".format(Locale.ROOT, state.hour, state.minute))
                     showDialog = false
-                }) { Text("确定", fontSize = 14.sp) }
+                }) { Text("确定", fontSize = wSp(14)) }
             },
             dismissButton = {
-                TextButton(onClick = { showDialog = false }) { Text("取消", fontSize = 14.sp) }
+                TextButton(onClick = { showDialog = false }) { Text("取消", fontSize = wSp(14)) }
             },
             text = { TimePicker(state = state) }
         )
@@ -1051,7 +1071,7 @@ private fun WidgetDayPicker(node: JsonObject, ctx: WidgetRenderContext) {
                         ctx.onEdit(name, days.filter(next::contains).joinToString(","))
                     },
                     enabled = editable,
-                    label = { Text(labels[index], fontSize = 12.5.sp) }
+                    label = { Text(labels[index], fontSize = wSp(12.5)) }
                 )
             }
         }
@@ -1155,45 +1175,62 @@ private fun WidgetButton(node: JsonObject, ctx: WidgetRenderContext) {
             "solid" -> "primary"
             "ghost", "link" -> "quiet"
             null -> if (WidgetTree.bool(node, "submit") == true) "primary" else "secondary"
-            else -> WidgetTree.str(node, "variant").orEmpty()
+            else -> WidgetTree.str(WidgetTree.obj(node["style"]) ?: JsonObject(emptyMap()), "variant")
+                ?: WidgetTree.str(node, "variant").orEmpty()
         }
-    val shape = RoundedCornerShape(MausDimens.RadiusPill)
     val onClick: () -> Unit = { if (press != null) ctx.onPressRef(ref) }
-    val content: @Composable () -> Unit = { WidgetButtonContent(ref, label, ctx.pressedRef) }
-    val button: @Composable () -> Unit = {
-        when (look) {
-            "primary" -> Button(onClick = onClick, enabled = enabled, shape = shape) { content() }
-            "danger" -> Button(
-                onClick = onClick,
-                enabled = enabled,
-                shape = shape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.error,
-                    contentColor = MaterialTheme.colorScheme.onError
-                )
-            ) { content() }
-            "outline" -> OutlinedButton(onClick = onClick, enabled = enabled, shape = shape) { content() }
-            "quiet" -> TextButton(
-                onClick = onClick,
-                enabled = enabled,
-                shape = shape,
-                colors = TextButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)
-            ) { content() }
-            else -> Button(
-                onClick = onClick,
-                enabled = enabled,
-                shape = shape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f),
-                    contentColor = MaterialTheme.colorScheme.onSurface
-                )
-            ) { content() }
-        }
+    val modifier = if (WidgetTree.bool(node, "block") == true) Modifier.fillMaxWidth() else Modifier
+    WidgetPillButton(label, ref, ctx.pressedRef, enabled, look, modifier, onClick)
+}
+
+/**
+ * Maus 风格胶囊按钮：复用 pressScaleClickable 按压模式 + performMausHaptic 触感（方案视觉与
+ * 交互对齐纪律 3），替代 material3 Button/OutlinedButton/TextButton。
+ */
+@Composable
+private fun WidgetPillButton(
+    label: String,
+    ref: String,
+    pressedRef: String?,
+    enabled: Boolean,
+    look: String,
+    modifier: Modifier,
+    onClick: () -> Unit
+) {
+    val view = LocalView.current
+    val hapticsEnabled = LocalMausHapticsEnabled.current
+    val shape = RoundedCornerShape(MausDimens.RadiusPill)
+    val (container, contentColor, bordered) = when (look) {
+        "primary" -> Triple(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimary, false)
+        "danger" -> Triple(MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.onError, false)
+        "outline" -> Triple(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onBackground, true)
+        "quiet" -> Triple(Color.Transparent, MaterialTheme.colorScheme.onSurfaceVariant, false)
+        else -> Triple(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f), MaterialTheme.colorScheme.onSurface, false)
     }
-    if (WidgetTree.bool(node, "block") == true) {
-        Box(modifier = Modifier.fillMaxWidth()) { button() }
-    } else {
-        Box { button() }
+    Box(
+        modifier = modifier
+            .alpha(if (enabled) 1f else 0.5f)
+            .pressScaleClickable(enabled = enabled) {
+                performMausHaptic(view, hapticsEnabled)
+                onClick()
+            }
+            .clip(shape)
+            .background(container)
+            .then(if (bordered) Modifier.border(0.8.dp, MaterialTheme.colorScheme.outlineVariant, shape) else Modifier)
+            .padding(vertical = 9.dp, horizontal = 16.dp)
+    ) {
+        if (pressedRef == ref) {
+            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+        } else {
+            Text(
+                label,
+                color = contentColor,
+                fontSize = wSp(13.5),
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -1257,7 +1294,7 @@ private fun WidgetChart(node: JsonObject) {
                         Text(
                             text = WidgetTree.str(item, "label") ?: WidgetTree.str(item, "dataKey").orEmpty(),
                             color = ink,
-                            fontSize = 12.sp
+                            fontSize = wSp(12)
                         )
                     }
                 }

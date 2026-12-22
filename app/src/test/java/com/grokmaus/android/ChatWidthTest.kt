@@ -24,16 +24,17 @@ class ChatWidthTest {
 
     @Test
     fun bubbleWidth_85PercentWith600DpCap() {
-        val cap = MausDimens.ChatBubbleMaxWidthCap
-        assertEquals(600f, cap.value, 0.01f)
+        // M8：测试直接调用生产函数（MausDimens.chatBubbleMaxWidth），ChatScreen 用同一份实现
+        assertEquals(600f, MausDimens.ChatBubbleMaxWidthCap.value, 0.01f)
 
         // 360dp 屏：85% = 306dp，未触顶
-        val small = (360.dp * 0.85f).coerceAtMost(cap)
-        assertEquals(306f, small.value, 0.01f)
+        assertEquals(306f, MausDimens.chatBubbleMaxWidth(360.dp).value, 0.01f)
 
         // 800dp 大屏：85% = 680dp，封顶 600
-        val large = (800.dp * 0.85f).coerceAtMost(cap)
-        assertEquals(600f, large.value, 0.01f)
+        assertEquals(600f, MausDimens.chatBubbleMaxWidth(800.dp).value, 0.01f)
+
+        // 小屏回落：320dp × 85% = 272dp
+        assertEquals(272f, MausDimens.chatBubbleMaxWidth(320.dp).value, 0.01f)
     }
 
     @Test
