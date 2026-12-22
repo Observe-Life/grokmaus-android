@@ -39,6 +39,12 @@ import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
+/** 流式回复缓冲：一次回合中 assistant 文本的增量累计（UI-only 状态，不落盘）。 */
+data class StreamingReply(
+    val messageId: String? = null,
+    val text: String = ""
+)
+
 data class AppUiState(
     val connections: List<ServerConnection> = emptyList(),
     val activeConnection: ServerConnection? = null,
@@ -58,6 +64,8 @@ data class AppUiState(
     val routines: List<WireRoutine> = emptyList(),
     val routineRuns: List<WireRoutineRun> = emptyList(),
     val liveStepsByThread: Map<String, List<TimelineStep>> = emptyMap(),
+    // 流式回复缓冲：threadId -> 增量累计的 assistant 文本（权威 message 帧到达或回合结束时清空）
+    val streamingByThread: Map<String, StreamingReply> = emptyMap(),
     val isLoadingRoutines: Boolean = false,
     val hideToolLogs: Boolean = true,
     val keepAliveEnabled: Boolean = true,
@@ -863,6 +871,52 @@ class MausRepository(
         }
         settleCardLocal(threadId, messageId, requestId, answerText, answerText)
         notifier.cancelNotification(requestId)
+        return Result.success(Unit)
+    }
+
+
+    /**
+     * 回传 widget 卡交互：POST messages 携带 widgetAction（官方协议 bot-messages.ts:241,318；
+     * MyMaus widget_card.dart:352-360 同款）。成功后本地把该 widget 折叠为一行（rev 不变），
+     * 服务端的 settled patch 随后经 SSE message.patch 对账。
+     */
+    suspend fun respondWidgetPress(
+        botId: String,
+        threadId: String,
+        messageId: String,
+        ref: String,
+        values: JsonObject? = null,
+        rev: Int = 0
+    ): Result<Unit> {
+        val conn = _state.value.activeConnection ?: return Result.failure(IllegalStateException("未连接"))
+        if (!conn.isDemo) {
+            val isGroup = _state.value.groups.any { it.id == botId || it.threadId == threadId }
+            api.respondWidgetPress(
+                conn = conn,
+                botId = botId,
+                threadId = threadId,
+                messageId = messageId,
+                ref = ref,
+                values = values,
+                rev = rev,
+                isGroup = isGroup
+            ).getOrElse {
+                return Result.failure(it)
+            }
+        }
+        _state.update { current ->
+            val list = current.messagesByThread[threadId].orEmpty().map { m ->
+                if (m.id == messageId && m.widget != null) {
+                    val obj = m.widget as? JsonObject ?: return@map m
+                    m.copy(widget = JsonObject(obj.toMutableMap().apply {
+                        put("settled", buildJsonObject {
+                            put("ref", ref)
+                        })
+                    }))
+                } else m
+            }
+            current.copy(messagesByThread = current.messagesByThread.toMutableMap().apply { put(threadId, list) })
+        }
         return Result.success(Unit)
     }
 
@@ -1675,12 +1729,50 @@ class MausRepository(
                 val tId = frame.threadId ?: return
                 val msg = frame.message ?: return
                 upsertMessageFromServer(tId, msg)
+                // 流式对账：权威的全量 assistant 文本帧到达，替换（清掉）流式缓冲。
+                if (isAuthoritativeAssistantText(msg)) {
+                    _state.update { current ->
+                        if (current.streamingByThread.containsKey(tId)) {
+                            current.copy(streamingByThread = current.streamingByThread - tId)
+                        } else {
+                            current
+                        }
+                    }
+                }
             }
             "runtime" -> {
                 val ev = frame.event ?: return
                 val tId = (ev["threadId"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
                     ?: frame.threadId?.takeIf { it.isNotBlank() }
                     ?: return
+                // 流式输出：消费 assistant 文本增量帧（对照官方 live-reply.ts:186-197 与
+                // MyMaus workspace.dart:768-779）。不加打字机动画，增量直接进缓冲。
+                when ((ev["type"] as? JsonPrimitive)?.content) {
+                    "content.delta" -> {
+                        val streamKind = (ev["streamKind"] as? JsonPrimitive)?.content
+                        val delta = (ev["delta"] as? JsonPrimitive)?.content
+                        val deltaMsgId = (ev["messageId"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+                        _state.update { current ->
+                            val next = applyContentDelta(current.streamingByThread[tId], streamKind, delta, deltaMsgId)
+                            if (next != null) {
+                                current.copy(streamingByThread = current.streamingByThread + (tId to next))
+                            } else {
+                                current
+                            }
+                        }
+                        return
+                    }
+                    "turn.completed", "turn.failed", "turn.aborted" -> {
+                        // 回合终止：权威 message 帧已（或将）对账，清掉流式缓冲。
+                        _state.update { current ->
+                            if (current.streamingByThread.containsKey(tId)) {
+                                current.copy(streamingByThread = current.streamingByThread - tId)
+                            } else {
+                                current
+                            }
+                        }
+                    }
+                }
                 _state.update { current ->
                     val existing = current.liveStepsByThread[tId].orEmpty()
                     val nextSteps = applyRuntimeEventToSteps(existing, ev) ?: return@update current
@@ -1992,6 +2084,28 @@ class MausRepository(
         private fun JsonObject.str(key: String): String? =
             (this[key] as? JsonPrimitive)?.content
                 ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+
+        /** 流式增量累积（纯函数，供单元测试）：只收 assistant_text，空增量忽略，messageId 沿用首个。 */
+        fun applyContentDelta(
+            current: StreamingReply?,
+            streamKind: String?,
+            delta: String?,
+            deltaMessageId: String?
+        ): StreamingReply? {
+            if (streamKind != "assistant_text") return null
+            if (delta.isNullOrEmpty()) return null
+            return StreamingReply(
+                messageId = deltaMessageId ?: current?.messageId,
+                text = current?.text.orEmpty() + delta
+            )
+        }
+
+        /** 流式对账（纯函数，供单元测试）：权威的全量 assistant 文本帧到达时清掉流式缓冲。 */
+        fun isAuthoritativeAssistantText(msg: WireMessage): Boolean =
+            !msg.role.equals("user", true) &&
+                msg.kind == "text" &&
+                !msg.text.isNullOrBlank() &&
+                !msg.localPending
 
         fun applyRuntimeEventToSteps(
             existing: List<TimelineStep>,

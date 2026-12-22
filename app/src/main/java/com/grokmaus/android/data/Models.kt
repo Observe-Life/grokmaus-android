@@ -338,6 +338,7 @@ data class WireMessage(
     val turnSucceeded: Boolean? = null,
     val turnId: String? = null,
     val stoppedBy: JsonElement? = null,
+    val widget: JsonElement? = null,
     val requestPending: Boolean? = null,
     val sendId: String? = null,
     val clientId: String? = null,

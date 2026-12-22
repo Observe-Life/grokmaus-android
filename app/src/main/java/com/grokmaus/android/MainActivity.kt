@@ -458,6 +458,16 @@ class MainActivity : ComponentActivity() {
                                                     answerText = answer
                                                 )
                                             },
+                                            onWidgetAction = { messageId, ref, values, rev ->
+                                                repo.respondWidgetPress(
+                                                    botId = bot.id,
+                                                    threadId = activeTid,
+                                                    messageId = messageId,
+                                                    ref = ref,
+                                                    values = values,
+                                                    rev = rev
+                                                )
+                                            },
                                             onToggleReaction = { messageId, emoji ->
                                                 repo.toggleMessageReaction(activeTid, messageId, emoji)
                                             },

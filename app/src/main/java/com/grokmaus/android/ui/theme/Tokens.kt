@@ -3,6 +3,7 @@ package com.grokmaus.android.ui.theme
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 object MausDimens {
@@ -29,6 +30,13 @@ object MausDimens {
     val MenuBorderWidth = 0.5.dp
     val MenuDropdownVerticalGap = 10.dp
     val PopupSafeMargin = 16.dp
+
+    // 回答区加宽：气泡宽度封顶（原 320dp → 600dp，比例上限 78% → 85%）
+    val ChatBubbleMaxWidthCap = 600.dp
+
+    // 聊天列表非对称留白：左 4.4% / 右 10.6% 屏宽（360dp 屏 ≈ 16dp / 38dp）
+    fun chatListPaddingStart(screenWidthDp: Dp): Dp = (screenWidthDp * 0.044f).coerceAtLeast(16.dp)
+    fun chatListPaddingEnd(screenWidthDp: Dp): Dp = (screenWidthDp * 0.106f).coerceAtLeast(38.dp)
 }
 
 object MausMotion {

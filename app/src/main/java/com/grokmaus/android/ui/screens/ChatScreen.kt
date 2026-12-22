@@ -300,6 +300,7 @@ fun ChatScreen(
     onUploadFile: suspend (String, ByteArray, String) -> Result<WireAttachment>,
     onUploadMediaFile: suspend (String, File, String) -> Result<WireAttachment>,
     onApproveCard: suspend (WireMessage, Boolean, Boolean) -> Result<Unit>,
+    onWidgetAction: suspend (messageId: String, ref: String, values: kotlinx.serialization.json.JsonObject, rev: Int) -> Result<Unit>,
     onAnswerQuestion: suspend (WireMessage, String) -> Result<Unit>,
     onToggleReaction: suspend (messageId: String, emoji: String) -> Result<Unit>,
     onInterrupt: suspend () -> Result<Unit>,
@@ -321,7 +322,8 @@ fun ChatScreen(
     val speakingMessageId by voiceManager.speakingMessageId.collectAsStateWithLifecycle()
 
     val screenWidthDp = LocalConfiguration.current.screenWidthDp.dp
-    val maxBubbleWidth = (screenWidthDp * 0.78f).coerceAtMost(320.dp)
+    // 回答区加宽：85% 屏宽、封顶 600dp（原 78% / 320dp）
+    val maxBubbleWidth = (screenWidthDp * 0.85f).coerceAtMost(MausDimens.ChatBubbleMaxWidthCap)
 
     val feedItems = remember(rawMessages, uiState.hideToolLogs) {
         buildChatFeedItems(rawMessages, uiState.hideToolLogs)
@@ -415,6 +417,7 @@ fun ChatScreen(
 
     val listState = rememberLazyListState()
     val liveSteps = uiState.liveStepsByThread[threadId].orEmpty()
+    val streamingReply = uiState.streamingByThread[threadId]
     val showScrollToBottom by remember {
         derivedStateOf {
             listState.firstVisibleItemIndex >= 2 ||
@@ -653,8 +656,8 @@ fun ChatScreen(
                             detectTapGestures(onTap = { clearTextSelection() })
                         },
                     contentPadding = PaddingValues(
-                        start = MausDimens.ScreenHorizontal,
-                        end = MausDimens.ScreenHorizontal,
+                        start = MausDimens.chatListPaddingStart(screenWidthDp),
+                        end = MausDimens.chatListPaddingEnd(screenWidthDp),
                         top = statusBarTop + MausDimens.ChatListTopClearance,
                         bottom = MausDimens.ChatListBottomClearance
                     ),
@@ -688,6 +691,26 @@ fun ChatScreen(
                             }
                         }
                     }
+
+                if (streamingReply != null && streamingReply.text.isNotBlank()) {
+                    item(key = "streaming_reply") {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+                            Box(
+                                modifier = Modifier
+                                    .widthIn(max = maxBubbleWidth)
+                                    .clip(RoundedCornerShape(MausDimens.RadiusContainer))
+                                    .background(botBubbleColor)
+                                    .padding(horizontal = 15.dp, vertical = 10.dp)
+                            ) {
+                                SimpleMarkdownText(
+                                    markdown = streamingReply.text,
+                                    textColor = primaryText,
+                                    isUserBubble = false
+                                )
+                            }
+                        }
+                    }
+                }
 
                 itemsIndexed(reversedFeedItems, key = { index, _ -> reversedFeedKeys[index] }) { index, feedItem ->
                     val olderItem = reversedFeedItems.getOrNull(index + 1)
@@ -836,7 +859,8 @@ fun ChatScreen(
                                                 Toast.makeText(context, "提交回答失败：${it.message}", Toast.LENGTH_SHORT).show()
                                             }
                                         }
-                                    }
+                                    },
+                                    onWidgetAction = onWidgetAction
                                 )
                             }
                         }
@@ -1792,10 +1816,30 @@ private fun MessageItemRow(
     onOpenMessageMenu: (IntOffset) -> Unit,
     onTapReaction: (String) -> Unit,
     onApproveCard: (allow: Boolean, alwaysAllow: Boolean) -> Unit,
-    onAnswerQuestion: (String) -> Unit
+    onAnswerQuestion: (String) -> Unit,
+    onWidgetAction: suspend (messageId: String, ref: String, values: kotlinx.serialization.json.JsonObject, rev: Int) -> Result<Unit>
 ) {
     val context = LocalContext.current
     val isUser = msg.role == "user"
+
+    if (msg.kind == "widget" || msg.widget != null) {
+        val openWidgetUrl: (String) -> Unit = { target ->
+            runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+            }.onFailure {
+                Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show()
+            }
+        }
+        WidgetCardMessage(
+            payload = msg.widget as? kotlinx.serialization.json.JsonObject ?: kotlinx.serialization.json.JsonObject(emptyMap()),
+            primaryText = primaryText,
+            secondaryText = secondaryText,
+            borderColor = borderColor,
+            onOpenUrl = openWidgetUrl,
+            onPress = { ref, values, rev -> onWidgetAction(msg.id, ref, values, rev) }
+        )
+        return
+    }
 
     if (msg.card != null) {
         ApprovalOrQuestionCard(
@@ -1927,6 +1971,36 @@ private fun MessageItemRow(
                 )
             }
 
+            val imageAttachments = attachments.filter { it.kind == "image" }
+            if (imageAttachments.size >= 2) {
+                ChatImageGallery(
+                    items = imageAttachments,
+                    counterColor = secondaryText,
+                    dotActiveColor = MaterialTheme.colorScheme.primary,
+                    dotInactiveColor = borderColor,
+                    tile = { att ->
+                        ChatAttachmentImage(
+                            attachmentPath = att.path.orEmpty(),
+                            threadId = threadId,
+                            messageId = msg.id,
+                            label = att.name,
+                            maxBubbleWidth = maxBubbleWidth,
+                            placeholderBg = botBubbleColor,
+                            primaryText = primaryText,
+                            secondaryText = secondaryText,
+                            borderColor = borderColor,
+                            getCachedImageBitmap = getCachedImageBitmap,
+                            onLoadAttachmentBitmap = onLoadAttachmentBitmap,
+                            onOpenPreview = { onPreviewImage(att.path.orEmpty(), att.name, msg.id) },
+                            onLongPress = onOpenMessageMenu
+                        )
+                    },
+                    onOpen = { index ->
+                        val target = imageAttachments.getOrNull(index)
+                        if (target != null) onPreviewImage(target.path.orEmpty(), target.name, msg.id)
+                    }
+                )
+            }
             if (attachments.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     attachments.forEach { att ->
@@ -1953,6 +2027,8 @@ private fun MessageItemRow(
                         }
 
                         if (att.kind == "image") {
+                            // 多图已由画廊条统一渲染，避免重复
+                            if (imageAttachments.size >= 2) return@forEach
                             val imgPath = att.path.orEmpty()
                             ChatAttachmentImage(
                                 attachmentPath = imgPath,
@@ -2139,6 +2215,25 @@ private fun MessageItemRow(
                             markdown = bodyText,
                             textColor = if (isUser) userTextColor else primaryText,
                             isUserBubble = isUser
+                        )
+                    }
+                }
+
+                // 链接预览：bot 文本里第一个可预览 https 链接（抓取失败静默降级为普通链接）
+                if (!isUser && msg.kind == "text") {
+                    val previewUrl = remember(msg.id, bodyText) { firstPreviewableLink(bodyText) }
+                    if (previewUrl != null) {
+                        LinkPreviewCard(
+                            url = previewUrl,
+                            primaryText = primaryText,
+                            secondaryText = secondaryText,
+                            onOpenUrl = { target ->
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+                                }.onFailure {
+                                    Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show()
+                                }
+                            }
                         )
                     }
                 }

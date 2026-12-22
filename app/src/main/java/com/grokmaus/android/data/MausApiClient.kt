@@ -342,6 +342,44 @@ class MausApiClient {
         }
     }
 
+
+    /**
+     * 回传 widget 卡交互（对照官方协议 bot-messages.ts:241,318 与 MyMaus widget_card.dart:352-360）：
+     * POST messages 携带 widgetAction {messageId, ref, values?, rev?}，values 只含 string/boolean。
+     */
+    suspend fun respondWidgetPress(
+        conn: ServerConnection,
+        botId: String,
+        threadId: String,
+        messageId: String,
+        ref: String,
+        values: JsonObject? = null,
+        rev: Int = 0,
+        isGroup: Boolean = false
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = buildJsonObject {
+                put("threadId", threadId)
+                put("sendId", UUID.randomUUID().toString())
+                put("widgetAction", buildJsonObject {
+                    put("messageId", messageId)
+                    put("ref", ref)
+                    if (values != null && values.isNotEmpty()) put("values", values)
+                    put("rev", rev)
+                })
+            }.toString()
+            val path = if (isGroup) {
+                "/api/groups/${encodeSegment(botId)}/messages"
+            } else {
+                "/api/bots/${encodeSegment(botId)}/messages"
+            }
+            val req = authedBuilder(conn, path)
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+            executeUnit(req)
+        }
+    }
+
     suspend fun respondCard(
         conn: ServerConnection,
         threadId: String,
