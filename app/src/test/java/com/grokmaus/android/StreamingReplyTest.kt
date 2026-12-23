@@ -75,11 +75,13 @@ class StreamingReplyTest {
             "t1" to StreamingReply(messageId = "m1", text = "a"),
             "t2" to StreamingReply(messageId = "m2", text = "b")
         )
-        // S1：重置点/打断/bot 帧不忙共用的清理函数，只清目标线程。
+        // S1：重置点/打断/bot 帧不忙共用的清理函数，只清目标线程；
+        // threadId 未知（null/空串/空白）一律不清，防止畸形帧误清全部线程的流式缓冲。
         assertEquals(mapOf("t2" to streaming["t2"]!!), MausRepository.clearStreamingReply(streaming, "t1"))
+        assertEquals(mapOf("t1" to streaming["t1"]!!), MausRepository.clearStreamingReply(streaming, "t2"))
         assertEquals(streaming, MausRepository.clearStreamingReply(streaming, null))
-        assertEquals(emptyMap<String, StreamingReply>(), MausRepository.clearStreamingReply(streaming, ""))
-        assertEquals(emptyMap<String, StreamingReply>(), MausRepository.clearStreamingReply(streaming, "t1"))
+        assertEquals(streaming, MausRepository.clearStreamingReply(streaming, ""))
+        assertEquals(streaming, MausRepository.clearStreamingReply(streaming, "  "))
     }
 
     @Test

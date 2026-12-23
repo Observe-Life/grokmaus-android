@@ -159,14 +159,15 @@ object WidgetTree {
 
     fun typeOf(node: JsonObject): String? = plain(node, "type")
 
+    /** 深度优先前序遍历，产出与节点文档顺序一致（presses/firstText/字段收集都依赖此顺序）。 */
     fun walk(node: JsonObject, visit: (JsonObject, List<JsonObject>) -> Unit) {
-        val queue: ArrayDeque<Pair<JsonObject, List<JsonObject>>> = ArrayDeque()
-        queue.add(node to emptyList())
-        while (queue.isNotEmpty()) {
-            val (current, ancestors) = queue.removeFirst()
+        val stack: ArrayDeque<Pair<JsonObject, List<JsonObject>>> = ArrayDeque()
+        stack.addLast(node to emptyList())
+        while (stack.isNotEmpty()) {
+            val (current, ancestors) = stack.removeLast()
             visit(current, ancestors)
-            children(current).forEach { child ->
-                queue.add(child to ancestors + current)
+            children(current).asReversed().forEach { child ->
+                stack.addLast(child to ancestors + current)
             }
         }
     }
