@@ -10,7 +10,7 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.grokmaus.android"
+        applicationId = "com.openmausbot"
         minSdk = 26
         targetSdk = 35
         versionCode = 17
@@ -31,11 +31,26 @@ android {
         }
     }
 
+    signingConfigs {
+        create("release") {
+            val ks = System.getenv("OMB_KEYSTORE_FILE")
+            if (!ks.isNullOrBlank()) {
+                storeFile = file(ks)
+                storePassword = System.getenv("OMB_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("OMB_KEY_ALIAS")
+                keyPassword = System.getenv("OMB_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (!System.getenv("OMB_KEYSTORE_FILE").isNullOrBlank())
+                signingConfigs.getByName("release")
+            else
+                signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

@@ -28,12 +28,24 @@ jobs:
           java-version: '17'
           cache: 'gradle'
 
+      - name: Decode release keystore
+        if: ${{ secrets.OMB_KEYSTORE_B64 != '' }}
+        env:
+          OMB_KEYSTORE_B64: ${{ secrets.OMB_KEYSTORE_B64 }}
+        run: |
+          echo "$OMB_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/omb-release.keystore"
+          echo "OMB_KEYSTORE_FILE=$RUNNER_TEMP/omb-release.keystore" >> "$GITHUB_ENV"
+
       - name: Prepare Gradle wrapper
         run: |
           sed -i 's/\r$//' gradlew
           chmod +x gradlew
 
       - name: Run unit tests & build Release APK
+        env:
+          OMB_KEYSTORE_PASSWORD: ${{ secrets.OMB_KEYSTORE_PASSWORD }}
+          OMB_KEY_ALIAS: ${{ secrets.OMB_KEY_ALIAS }}
+          OMB_KEY_PASSWORD: ${{ secrets.OMB_KEY_PASSWORD }}
         run: |
           for attempt in 1 2 3; do
             echo "Build attempt $attempt/3..."
