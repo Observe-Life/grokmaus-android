@@ -28,13 +28,26 @@ jobs:
           java-version: '17'
           cache: 'gradle'
 
+      # B1 修复：GitHub 不允许在 step 级 `if:` 里引用 secrets（Unrecognized
+      # named-value: 'secrets'，整条 workflow 判非法）。改为在 run 里判断。
+      # M1 修复：缺 keystore 不再静默跳过（随后会回退 debug 签名），直接失败。
       - name: Decode release keystore
-        if: ${{ secrets.OMB_KEYSTORE_B64 != '' }}
         env:
           OMB_KEYSTORE_B64: ${{ secrets.OMB_KEYSTORE_B64 }}
         run: |
-          echo "$OMB_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/omb-release.keystore"
+          if [ -z "$OMB_KEYSTORE_B64" ]; then
+            echo "::error::OMB_KEYSTORE_B64 is empty - refusing to build a release APK without the pinned signing key"
+            exit 1
+          fi
+          printf '%s' "$OMB_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/omb-release.keystore"
           echo "OMB_KEYSTORE_FILE=$RUNNER_TEMP/omb-release.keystore" >> "$GITHUB_ENV"
+
+      - name: Verify keystore and key alias
+        env:
+          OMB_KEYSTORE_PASSWORD: ${{ secrets.OMB_KEYSTORE_PASSWORD }}
+          OMB_KEY_ALIAS: ${{ secrets.OMB_KEY_ALIAS }}
+        run: |
+          keytool -list -keystore "$OMB_KEYSTORE_FILE" -storepass "$OMB_KEYSTORE_PASSWORD" -alias "$OMB_KEY_ALIAS" > /dev/null
 
       - name: Prepare Gradle wrapper
         run: |
@@ -58,6 +71,33 @@ jobs:
             fi
           done
           exit 1
+
+      # M1 修复：发布前机器可验的签名一致性护栏——APK 证书 SHA-256 必须与
+      # 固定指纹（secret OMB_CERT_SHA256）一致，否则发布失败。
+      - name: Verify APK signature matches pinned cert
+        env:
+          OMB_CERT_SHA256: ${{ secrets.OMB_CERT_SHA256 }}
+        run: |
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort | tail -n 1)
+          echo "Using apksigner: $APKSIGNER on $APK"
+          "$APKSIGNER" verify --print-certs "$APK" > /tmp/apksigner.txt 2>&1 || { cat /tmp/apksigner.txt; exit 1; }
+          cat /tmp/apksigner.txt
+          CERT_SHA=$(sed -n 's/.*SHA-256 digest: *//p' /tmp/apksigner.txt | head -n 1 | tr -d ' :' | tr 'a-f' 'A-F')
+          EXPECTED=$(printf '%s' "$OMB_CERT_SHA256" | tr -d ' :' | tr 'a-f' 'A-F')
+          if [ -z "$CERT_SHA" ]; then
+            echo "::error::Could not extract certificate SHA-256 from apksigner output"
+            exit 1
+          fi
+          if [ -z "$EXPECTED" ]; then
+            echo "::error::OMB_CERT_SHA256 secret is not set - cannot prove the APK is signed by the pinned key (actual: $CERT_SHA)"
+            exit 1
+          fi
+          if [ "$CERT_SHA" != "$EXPECTED" ]; then
+            echo "::error::APK cert SHA-256 $CERT_SHA does not match pinned fingerprint $EXPECTED"
+            exit 1
+          fi
+          echo "APK signature verified against pinned certificate: $CERT_SHA"
 
       - name: Publish GitHub Release & upload APK
         env:

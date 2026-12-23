@@ -866,7 +866,7 @@ class MainActivity : ComponentActivity() {
     private fun consumeIntent(intent: Intent?) {
         if (intent == null) return
         val data = intent.data
-        if (data != null && data.scheme.equals("openmausbot", ignoreCase = true) && data.host.equals("pair", ignoreCase = true)) {
+        if (data != null && (data.scheme.equals("testmausbot", ignoreCase = true) || data.scheme.equals("openmausbot", ignoreCase = true)) && data.host.equals("pair", ignoreCase = true)) {
             deepLinkPairUrl = data.toString()
             return
         }

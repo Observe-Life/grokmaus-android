@@ -29,11 +29,11 @@ class StreamingReplyTest {
         var state: StreamingReply? = null
         state = MausRepository.applyContentDelta(state, "assistant_text", "你好", "msg_1")
         assertEquals("你好", state!!.text)
-        assertEquals("msg_1", state.messageId)
+        assertEquals("msg_1", state!!.messageId)
 
         state = MausRepository.applyContentDelta(state, "assistant_text", "，世界", "msg_1")
-        assertEquals("你好，世界", state.text)
-        assertEquals("msg_1", state.messageId)
+        assertEquals("你好，世界", state!!.text)
+        assertEquals("msg_1", state!!.messageId)
     }
 
     @Test

@@ -35,7 +35,7 @@ object PairingParser {
         }
 
         return runCatching {
-            if (trimmed.startsWith("openmausbot://", ignoreCase = true)) {
+            if (trimmed.startsWith("testmausbot://", ignoreCase = true) || trimmed.startsWith("openmausbot://", ignoreCase = true)) {
                 parseAppLink(trimmed, fallbackAddress)
             } else if (trimmed.startsWith("http://", ignoreCase = true) ||
                 trimmed.startsWith("https://", ignoreCase = true)

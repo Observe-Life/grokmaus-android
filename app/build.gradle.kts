@@ -27,7 +27,7 @@ android {
         val verName = versionName
         outputs.all {
             val out = this as com.android.build.gradle.internal.api.BaseVariantOutputImpl
-            out.outputFileName = "OpenMausBot-Android-v${verName}-${variantName}.apk"
+            out.outputFileName = "testMausBot-Android-v${verName}-${variantName}.apk"
         }
     }
 
@@ -35,10 +35,18 @@ android {
         create("release") {
             val ks = System.getenv("OMB_KEYSTORE_FILE")
             if (!ks.isNullOrBlank()) {
+                val storePass = System.getenv("OMB_KEYSTORE_PASSWORD")
+                val alias = System.getenv("OMB_KEY_ALIAS")
+                val keyPass = System.getenv("OMB_KEY_PASSWORD")
+                if (storePass.isNullOrBlank() || alias.isNullOrBlank() || keyPass.isNullOrBlank()) {
+                    throw GradleException(
+                        "release signing env incomplete: OMB_KEYSTORE_PASSWORD / OMB_KEY_ALIAS / OMB_KEY_PASSWORD must all be set when OMB_KEYSTORE_FILE is set"
+                    )
+                }
                 storeFile = file(ks)
-                storePassword = System.getenv("OMB_KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("OMB_KEY_ALIAS")
-                keyPassword = System.getenv("OMB_KEY_PASSWORD")
+                storePassword = storePass
+                keyAlias = alias
+                keyPassword = keyPass
             }
         }
     }
@@ -47,10 +55,17 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = if (!System.getenv("OMB_KEYSTORE_FILE").isNullOrBlank())
+            signingConfig = if (!System.getenv("OMB_KEYSTORE_FILE").isNullOrBlank()) {
                 signingConfigs.getByName("release")
-            else
+            } else if (!System.getenv("CI").isNullOrBlank()) {
+                // M1: CI 里绝不静默回退 debug 签名——缺 keystore 直接构建失败。
+                throw GradleException(
+                    "release signing env missing: OMB_KEYSTORE_FILE / OMB_KEYSTORE_PASSWORD / OMB_KEY_ALIAS / OMB_KEY_PASSWORD must be set in CI"
+                )
+            } else {
+                // 本地开发（非 CI）保留 debug 签名，行为与基线一致。
                 signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
