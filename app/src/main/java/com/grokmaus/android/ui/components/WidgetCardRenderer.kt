@@ -528,7 +528,7 @@ private fun WidgetNodeView(node: JsonObject, ctx: WidgetRenderContext) {
             imageVector = widgetIcon(WidgetTree.str(node, "name")),
             contentDescription = null,
             tint = widgetInk(WidgetTree.str(node, "color")) ?: MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(widgetIconSize(WidgetTree.str(node, "size")))
+            modifier = Modifier.size(widgetIconSize(WidgetTree.str(node, "size")).dp)
         )
         "Chart" -> WidgetChart(node)
         "Badge" -> WidgetBadge(node)
@@ -1316,7 +1316,8 @@ private fun chartShortLabel(v: Double): String {
     }
 }
 
-private fun drawWidgetChart(
+// DrawScope 扩展：调用点在 Canvas{}（DrawScope 接收者）里，drawLine/drawRoundRect/drawPath/drawChartLabel 均依赖该作用域。
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawWidgetChart(
     data: List<JsonObject>,
     series: List<JsonObject>,
     xKey: String?,

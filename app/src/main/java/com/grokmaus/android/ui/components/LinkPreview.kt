@@ -38,6 +38,7 @@ import com.grokmaus.android.ui.theme.MausDimens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.Proxy
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -149,13 +150,16 @@ internal object LinkPreviewFetcher {
         .callTimeout(7, TimeUnit.SECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
-        .dns { hostname ->
+        .dns(object : Dns {
             // SSRF 防护核心：解析后只保留公网单播地址；无合格地址即抛错放弃。
-            val all = InetAddress.getAllByName(hostname)
-            val public = all.filter { isPublicPreviewAddress(it) }
-            if (public.isEmpty()) throw java.net.UnknownHostException(hostname)
-            public
-        }
+            // OkHttp 的 Dns 不是 Kotlin fun interface，不能用 lambda SAM 转换，须显式 object。
+            override fun lookup(hostname: String): List<InetAddress> {
+                val all = InetAddress.getAllByName(hostname)
+                val public = all.filter { isPublicPreviewAddress(it) }
+                if (public.isEmpty()) throw java.net.UnknownHostException(hostname)
+                return public
+            }
+        })
         .build()
 
     suspend fun fetch(url: String): LinkPreviewData? = withContext(Dispatchers.IO) {
@@ -190,22 +194,22 @@ internal object LinkPreviewFetcher {
         var current = url
         repeat(MAX_REDIRECTS + 1) { hop ->
             val resp = download(current, image = false) ?: return null
-            if (resp.second is Redirect) {
-                val location = (resp.second as Redirect).location
+            if (resp.second is Payload.Redirect) {
+                val location = (resp.second as Payload.Redirect).location
                 if (location.isNullOrBlank()) return null
                 val next = resolveRedirect(current, location)
                 if (next == null || !previewEligible(next, image = false)) return null
                 current = next
                 return@repeat
             }
-            val bytes = (resp.second as Body).bytes
+            val bytes = (resp.second as Payload.Body).bytes
             val title = extractTitle(bytes)
             val imageUrl = extractMetaImage(bytes)
             val imageBytes = if (imageUrl != null) {
                 val absolute = resolveRedirect(current, imageUrl) ?: imageUrl.takeIf { previewEligible(it, image = true) }
                 if (absolute != null && previewEligible(absolute, image = true)) {
                     val imgResp = download(absolute, image = true)
-                    (imgResp?.second as? Body)?.bytes
+                    (imgResp?.second as? Payload.Body)?.bytes
                 } else null
             } else null
             return PageResult(title, imageBytes)
@@ -354,7 +358,6 @@ internal fun firstPreviewableLink(markdown: String): String? {
     Regex("https://[A-Za-z0-9._~:/?#\\[\\]@!&'()*+,;=%$-]+", RegexOption.IGNORE_CASE).findAll(withoutCode).forEach { match ->
         val url = match.value.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}', '\'', '"', '>')
         if (previewEligible(url, image = false)) return url
-    }
     }
     return null
 }
